@@ -1,0 +1,30 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function logado() { return request.auth != null; }
+    function temPerfil() { return logado() && exists(/databases/$(db)/documents/usuarios/$(request.auth.uid)); }
+    function perfil() { return get(/databases/$(db)/documents/usuarios/$(request.auth.uid)).data.perfil; }
+    function eAdmin() { return temPerfil() && perfil() == 'admin'; }
+    function eDiretor() { return temPerfil() && perfil() == 'diretor'; }
+
+    // Usuários: o primeiro administrador se cria sozinho (só enquanto não existir config/admin).
+    match /usuarios/{uid} {
+      allow read: if logado() && (request.auth.uid == uid || eAdmin());
+      allow create: if logado() && (
+        eAdmin() ||
+        (request.auth.uid == uid && request.resource.data.perfil == 'admin'
+          && !exists(/databases/$(db)/documents/config/admin))
+      );
+      allow update, delete: if eAdmin();
+    }
+
+    // Dados: administrador lê e grava; diretor só lê.
+    match /{colecao}/{id} {
+      allow read: if (eAdmin() || eDiretor()) &&
+        colecao in ['empresas', 'titulos', 'imports', 'ajustes', 'saldos', 'entradas', 'config'];
+      allow write: if eAdmin() &&
+        colecao in ['empresas', 'titulos', 'imports', 'ajustes', 'saldos', 'entradas', 'config'];
+    }
+  }
+}

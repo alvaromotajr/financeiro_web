@@ -1,0 +1,27 @@
+SISTEMA FINANCEIRO (site) - COMO COLOCAR NO AR
+
+Parte 1 - Firebase (projeto novo, separado do Anota Ai e do Detetive)
+1. console.firebase.google.com > Adicionar projeto. Nome: financeiro. Pode desligar o Analytics.
+2. Engrenagem > Configuracoes do projeto > Seus apps > Web (</>). Registre o app e copie o firebaseConfig.
+3. Abra docs/firebase-config.js e cole os valores no lugar de COLE_AQUI.
+4. Build > Authentication > Comecar > E-mail/senha > Ativar.
+5. Build > Firestore Database > Criar banco de dados > modo producao > regiao southamerica-east1.
+6. Firestore > aba Regras > apague tudo, cole o conteudo de firestore.rules > Publicar.
+
+Parte 2 - GitHub
+7. Crie um repositorio PUBLICO chamado financeiro e suba o conteudo desta pasta (docs, firestore.rules, LEIA-ME.txt).
+   O repositorio tem so o codigo. Os dados ficam no Firebase, protegidos por login.
+8. Settings > Pages > Deploy from a branch > main > pasta /docs > Save.
+9. No Firebase: Authentication > Configuracoes > Dominios autorizados > Adicionar: seu-usuario.github.io
+
+Parte 3 - Primeiro acesso
+10. Abra https://seu-usuario.github.io/financeiro/
+11. Clique em "Primeiro acesso do sistema" e crie o administrador (usuario e senha).
+12. Contas a pagar > escolha os Excel do Teknisa > Gravar no sistema.
+13. No celular: menu do navegador > Adicionar a tela inicial.
+
+OBSERVACOES
+- Perfil "diretor" (Cadastros > Novo usuario) so ve o Painel do diretor.
+- Importar o mesmo relatorio de novo nao duplica: troca so o periodo do arquivo.
+- Saldos, entradas e estimativas iniciais vieram das suas planilhas. Edite nas telas.
+- Codigos das empresas: 01 = DBSB, 02 = 3AB M e F. Mude em Cadastros se precisar.
