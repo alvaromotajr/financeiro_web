@@ -1,0 +1,9 @@
+{
+  "name": "Sistema Financeiro",
+  "short_name": "Financeiro",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#14324F",
+  "theme_color": "#14324F",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
