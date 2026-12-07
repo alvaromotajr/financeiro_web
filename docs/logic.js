@@ -44,6 +44,7 @@
     if (typeof v === 'number') return v;
     let s = String(v).replace('R$', '').trim();
     if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+    else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');        // 550.000 = quinhentos e cinquenta mil
     const n = Number(s);
     return Number.isFinite(n) ? n : NaN;
   }
@@ -299,10 +300,39 @@
     return { lista, investido, atual, rend: round2(atual - investido), limite, disponivel: round2(atual - limite) };
   }
 
+  // ---- Extrato de conta corrente do Sicoob (Excel)
+  function parseExtrato(rows) {
+    let h = -1;
+    for (let i = 0; i < Math.min(rows.length, 15); i++) {
+      const n = (rows[i] || []).map(norm);
+      if (n.includes('data') && n.some((x) => x.startsWith('hist'))) { h = i; break; }
+    }
+    if (h < 0) throw new Error('Não achei o cabeçalho DATA / HISTÓRICO. Esse não parece um extrato de conta corrente.');
+    const cab = rows[h].map(norm), ix = (p) => cab.findIndex((x) => x.startsWith(p));
+    const cD = ix('data'), cDoc = ix('doc'), cH = ix('hist'), cV = ix('valor');
+    let saldo = null, dataSaldo = null, lidos = 0;
+    const movs = [];
+    for (let i = h + 1; i < rows.length; i++) {
+      const r = rows[i] || [], data = parseData(r[cD]), hist = norm(r[cH]);
+      if (!data || !hist) continue;
+      lidos++;
+      const valor = parseNum(r[cV]);
+      if (hist === 'saldo do dia' && Number.isFinite(valor) && (!dataSaldo || data > dataSaldo)) { dataSaldo = data; saldo = valor; }
+      const m = hist.match(/^(aplicacao|resgate) rdc/);
+      if (m && Number.isFinite(valor)) {
+        const num = (String(r[cDoc] || '').match(/(\d+)\s*$/) || [])[1] || '';
+        movs.push({ data, num, tipo: m[1] === 'aplicacao' ? 'aplicacao' : 'resgate', valor: round2(Math.abs(valor)) });
+      }
+    }
+    if (saldo == null) throw new Error('Não achei a linha "SALDO DO DIA" nesse extrato.');
+    movs.sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+    return { saldo: round2(saldo), dataSaldo, movs, lidos };
+  }
+
   root.Fin = {
     SEMANA, round2, addDias, diaSemana, hojeISO, fmtData, fmtDiaMes, diasEntre, brl, norm, parseNum, parseData,
     parseRelatorio, resumePagar, resumeReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, topClientes,
-    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic,
+    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fin;
 })(typeof window !== 'undefined' ? window : globalThis);
