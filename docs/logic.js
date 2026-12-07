@@ -329,10 +329,31 @@
     return { saldo: round2(saldo), dataSaldo, movs, lidos };
   }
 
+  // ---- Extrato de apropriação diária de uma aplicação (texto do PDF do Sicoob)
+  function parseAplicPdf(txt) {
+    const t = String(txt || '').replace(/\u00a0/g, ' ');
+    const m1 = t.match(/Conta:\s*([\d.\-]+)\s*\/\s*([^\n]+?)\s*(?:\n|$)/);
+    const num = (t.match(/N[úu]mero da aplica[çc][ãa]o:\s*(\d+)/i) || [])[1];
+    const dap = (t.match(/Data aplica[çc][ãa]o:\s*(\d{2}\/\d{2}\/\d{4})/i) || [])[1];
+    const ant = (t.match(/SALDO ANTERIOR\s+([\d.,]+)\s*C/i) || [])[1];
+    const br = t.match(/Saldo bruto em\s*(\d{2}\/\d{2}\/\d{4}):?\s*([\d.,]+)\s*C/i);
+    const li = t.match(/Saldo dispon[íi]vel em\s*(\d{2}\/\d{2}\/\d{4}):?\s*([\d.,]+)\s*C/i);
+    if (!num || !br) throw new Error('Não parece um "Extrato de apropriação diária" de aplicação do Sicoob.');
+    let rend = 0, dias = 0;
+    const re = /(\d{2}\/\d{2}\/\d{4})\s+APROPRIA[ÇC][ÃA]O[^\n]*?([\d.,]+)\s*C/gi;
+    let m;
+    while ((m = re.exec(t))) { rend += parseNum(m[2]); dias++; }
+    return {
+      conta: m1 ? m1[1] : '', titular: m1 ? m1[2].trim() : '', num, data: dap ? parseData(dap) : '',
+      anterior: ant ? parseNum(ant) : null, posicao: parseData(br[1]), bruto: parseNum(br[2]),
+      liquido: li ? parseNum(li[2]) : null, rendimento: round2(rend), dias,
+    };
+  }
+
   root.Fin = {
     SEMANA, round2, addDias, diaSemana, hojeISO, fmtData, fmtDiaMes, diasEntre, brl, norm, parseNum, parseData,
     parseRelatorio, resumePagar, resumeReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, topClientes,
-    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato,
+    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fin;
 })(typeof window !== 'undefined' ? window : globalThis);

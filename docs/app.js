@@ -1,7 +1,7 @@
 /* SISTEMA FINANCEIRO - telas. As regras de cálculo ficam em logic.js. */
 (function () {
   'use strict';
-  const VERSAO = 'v0.4.0';
+  const VERSAO = 'v0.5.0';
   const F = window.Fin;
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -12,6 +12,7 @@
   let S = vazio();
   let pendentes = [];                 // relatórios a pagar lidos, ainda não gravados
   let recPend = [];                   // relatórios a receber lidos, ainda não gravados (cada um com a empresa escolhida)
+  let aplicPdfPend = [];              // extratos de aplicação (PDF) lidos, ainda não gravados
   let extratoPend = null;             // extrato Sicoob lido, ainda não gravado
   let filtro = { ini: F.hojeISO(), fim: F.addDias(F.hojeISO(), 30) };
   let filtroRec = { ini: F.hojeISO(), fim: F.addDias(F.hojeISO(), 30) };
@@ -462,6 +463,63 @@
   }
 
   // ---------------------------------------------------------------- Aplicações
+  // leitura de PDF no navegador (pdf.js, carregado só quando preciso)
+  async function pdfJs() {
+    if (window.pdfjsLib) return window.pdfjsLib;
+    await new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'; sc.onload = ok; sc.onerror = () => no(new Error('Não consegui carregar o leitor de PDF (sem internet?).')); document.head.appendChild(sc); });
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    return window.pdfjsLib;
+  }
+  async function textoPdf(file) {
+    const lib = await pdfJs();
+    const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    let out = '';
+    for (let p = 1; p <= doc.numPages; p++) {
+      const items = (await (await doc.getPage(p)).getTextContent()).items.filter((x) => x.str && x.str.trim());
+      const linhas = [];
+      items.sort((a, b) => b.transform[5] - a.transform[5] || a.transform[4] - b.transform[4]);
+      items.forEach((it) => {
+        const y = it.transform[5], l = linhas.find((z) => Math.abs(z.y - y) < 3);
+        if (l) l.it.push(it); else linhas.push({ y, it: [it] });
+      });
+      linhas.sort((a, b) => b.y - a.y).forEach((l) => { out += l.it.sort((a, b) => a.transform[4] - b.transform[4]).map((x) => x.str).join(' ') + '\n'; });
+    }
+    return out;
+  }
+  const empDoTitular = (tit) => { const n = F.norm(tit); const e = S.empresas.find((x) => n.startsWith(F.norm(x.nome).split(' ')[0])); return e ? e.nome : ((S.empresas[0] || {}).nome || ''); };
+  async function lerAplicPdfs(files) {
+    aplicPdfPend = [];
+    for (const f of files) {
+      try { const d = F.parseAplicPdf(await textoPdf(f)); aplicPdfPend.push({ nome: f.name, d, empresa: empDoTitular(d.titular) }); }
+      catch (e) { aplicPdfPend.push({ nome: f.name, erro: e.message || String(e) }); }
+    }
+    pg();
+  }
+  function blocoAplicPdf() {
+    const prev = aplicPdfPend.map((p, i) => p.erro ? `<div class="alerta erro"><b>ERRO</b><span>${esc(p.nome)}: ${esc(p.erro)}</span></div>` : `<div class="alerta ok"><b>LIDO</b><span>Aplicação nº ${esc(p.d.num)} (${esc(p.d.titular)}): posição em ${F.fmtData(p.d.posicao)}, bruto ${F.brl(p.d.bruto)}, disponível (líquido) ${p.d.liquido == null ? '—' : F.brl(p.d.liquido)}. Rendimento do período: ${F.brl(p.d.rendimento)} em ${p.d.dias} dias.</span></div>
+      <div class="form"><label>Empresa<select data-apsel="${i}">${S.empresas.map((x) => `<option ${x.nome === p.empresa ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label></div>`).join('');
+    const ok = aplicPdfPend.some((p) => !p.erro);
+    return `<section class="card"><h2>Atualizar pelos extratos de aplicação (PDF)</h2>
+      <label class="soltar" style="cursor:pointer"><b>Escolha os PDFs "Extrato de apropriação diária" do Sicoob</b>
+        <span class="nota">Pode marcar vários, um por aplicação. Atualiza o valor atual de cada aplicação.</span>
+        <span class="btn pri" style="display:inline-flex;align-items:center;margin-top:8px">Escolher PDFs</span>
+        <input type="file" id="arq-aplic" accept=".pdf,application/pdf" multiple></label>
+      ${prev}${ok ? '<div class="acoes"><button class="btn pri" data-act="gravar-aplic-pdf">Gravar valores atuais</button></div>' : ''}</section>`;
+  }
+  async function gravarAplicPdf() {
+    const ap = aplicSalva(), itens = ap.itens.map((a) => ({ ...a }));
+    let nov = 0, atu = 0;
+    aplicPdfPend.filter((p) => !p.erro).forEach((p) => {
+      const d = p.d, it = itens.find((a) => String(a.num) === d.num && a.empresa === p.empresa);
+      if (it) { it.atual = d.bruto; it.liquido = d.liquido; it.posicao = d.posicao; if (!it.data) it.data = d.data; atu++; }
+      else { itens.push({ empresa: p.empresa, num: d.num, data: d.data, investido: d.anterior == null ? d.bruto : d.anterior, atual: d.bruto, liquido: d.liquido, posicao: d.posicao, cdi: '' }); nov++; }
+    });
+    await db.collection('config').doc('aplicacoes').set({ valor: { ...ap, itens, atualizado: F.agoraLocal() } });
+    aplicPdfPend = []; draftAplic = null;
+    await carrega(); pg();
+    toast(`${atu} aplicação(ões) atualizada(s), ${nov} nova(s). Confira o valor "Investido" das novas.`);
+  }
+
   const APLIC_PADRAO = { itens: [], resgates: [], limite: 550000 };
   const aplicSalva = () => ({ ...APLIC_PADRAO, ...(S.config.aplicacoes || {}) });
   const num = (v) => Number(F.parseNum(v)) || 0;
@@ -478,6 +536,7 @@
     const sm = F.simulaAplic(num(sim.valor), num(sim.taxa) / 100, Number(sim.dias) || 0);
     const comp = (c) => `<td>${F.brl(c)}</td>`;
     return titulo('Aplicações') + `
+      ${blocoAplicPdf()}
       <section class="kpis">
         ${kpi('Total investido', F.brl(r.investido))}
         ${kpi('Total atual', F.brl(r.atual), 'rendimento ' + F.brl(r.rend))}
@@ -491,12 +550,13 @@
       </section>
       <section class="card"><h2>Aplicações</h2>
         <p class="nota">Digite o valor atual de cada aplicação quando atualizar o extrato do Sicoob.</p>
-        <div class="rolagem"><table><thead><tr><th class="txt">Empresa</th><th>Nº</th><th class="txt">Data</th><th>Investido</th><th>Valor atual</th><th>% CDI</th><th></th></tr></thead><tbody>
+        <div class="rolagem"><table><thead><tr><th class="txt">Empresa</th><th>Nº</th><th class="txt">Data</th><th>Investido</th><th>Valor atual (bruto)</th><th>Líquido</th><th class="txt">Posição em</th><th>% CDI</th><th></th></tr></thead><tbody>
         ${draftAplic.map((a, i) => `<tr><td class="txt"><select data-d="aplic" data-i="${i}" data-c="empresa">${nomes.map((n) => `<option ${n === a.empresa ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td>
           <td>${campo('aplic', i, 'num', a.num, 'inputmode="numeric" style="min-width:70px"')}</td>
           <td class="txt"><input type="date" data-d="aplic" data-i="${i}" data-c="data" value="${esc(a.data || '')}"></td>
           <td>${campo('aplic', i, 'investido', mv(a.investido), 'class="moeda" inputmode="decimal"')}</td>
           <td>${campo('aplic', i, 'atual', mv(a.atual), 'class="moeda" inputmode="decimal"')}</td>
+          <td>${a.liquido == null ? '—' : F.brl(a.liquido)}</td><td class="txt nw">${a.posicao ? F.fmtData(a.posicao) : '—'}</td>
           <td>${campo('aplic', i, 'cdi', a.cdi, 'inputmode="decimal" style="min-width:70px"')}</td>
           <td><button class="btn mini" data-act="del-aplic" data-i="${i}" aria-label="Remover">X</button></td></tr>`).join('')}
         </tbody></table></div>
@@ -529,7 +589,7 @@
       <p class="nota">IR de ${(sm.ir * 100).toLocaleString('pt-BR')}% (tabela: até 180 dias 22,5% · 181 a 360 dias 20% · 361 a 720 dias 17,5% · acima 15%).</p>`;
   }
   async function salvarAplic() {
-    const itens = draftAplic.filter((a) => a.empresa).map((a) => ({ empresa: a.empresa, num: a.num || '', data: a.data || '', investido: num(a.investido), atual: num(a.atual), cdi: a.cdi || '' }));
+    const itens = draftAplic.filter((a) => a.empresa).map((a) => ({ empresa: a.empresa, num: a.num || '', data: a.data || '', investido: num(a.investido), atual: num(a.atual), cdi: a.cdi || '', liquido: a.liquido == null ? null : a.liquido, posicao: a.posicao || '' }));
     const resgates = draftResg.filter((x) => x.data || x.valor).map((x) => ({ data: x.data || '', aplicacao: x.aplicacao || '', valor: num(x.valor), motivo: x.motivo || '', retorno: x.retorno || '' }));
     const limite = num($('#ap-limite') ? $('#ap-limite').value : draftLimite);
     await db.collection('config').doc('aplicacoes').set({ valor: { itens, resgates, limite, atualizado: F.agoraLocal() } });
@@ -775,6 +835,7 @@
       'av-min': () => { const o = avLer(); o['min_' + el.dataset.id] = !o['min_' + el.dataset.id]; avGravar(o); pg(); },
       'av-mostrar': () => { const o = avLer(); Object.keys(o).forEach((k) => { if (k[0] === 'a' && typeof o[k] === 'number') delete o[k]; }); avMem = {}; try { localStorage.setItem(AV, JSON.stringify(o)); } catch (e) { /* ok */ } pg(); },
       'gravar-extrato': gravarExtrato,
+      'gravar-aplic-pdf': gravarAplicPdf,
       'add-aplic': () => { draftLimite = $('#ap-limite').value; draftAplic.push({ empresa: (S.empresas[0] || {}).nome || '', num: '', data: '', investido: 0, atual: 0, cdi: '' }); pg(); },
       'del-aplic': () => { draftLimite = $('#ap-limite').value; draftAplic.splice(i, 1); pg(); },
       'add-resg': () => { draftLimite = $('#ap-limite').value; draftResg.unshift({ data: F.hojeISO(), aplicacao: '', valor: 0, motivo: '', retorno: '' }); pg(); },
@@ -829,6 +890,8 @@
       recPend = (await lerArquivos(Array.from(t.files))).map((p) => ({ ...p, emp: (S.empresas[0] || {}).codigo || '' }));
       pg();
     } else if (t.dataset.recemp != null && t.dataset.recemp !== '') { recPend[Number(t.dataset.recemp)].emp = t.value; }
+    else if (t.id === 'arq-aplic') { await lerAplicPdfs(Array.from(t.files)); }
+    else if (t.dataset.apsel != null && t.dataset.apsel !== '') { aplicPdfPend[Number(t.dataset.apsel)].empresa = t.value; }
     else if (t.id === 'arq-extrato') { await lerExtrato(t.files[0]); }
     else if (t.dataset.extsel) { extratoPend[t.dataset.extsel] = t.value; }
     else if (t.id === 'f-ini' || t.id === 'f-fim') {
