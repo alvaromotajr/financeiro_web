@@ -109,7 +109,7 @@
         const valor = parseNum(g(r, 'valor original'));
         if (valor == null || Number.isNaN(valor)) { invalidas++; continue; }
         linhas.push({
-          vencimento: venc, cliente: txt(g(r, 'cliente')), valor, nf: txt(g(r, 'nota fiscal')),
+          vencimento: venc, cliente: txt(g(r, 'cliente')), cnpj: txt(g(r, 'cnpj/cpf')), valor, nf: txt(g(r, 'nota fiscal')),
           recebido: txt(g(r, 'conta corrente')) !== '',
         });
       }
@@ -134,27 +134,27 @@
     });
   }
 
-  /** Entradas previstas a partir de Títulos a Receber (só o que ainda não foi recebido). */
-  function entradasDoReceber(rel) {
-    const soma = {};
-    rel.linhas.filter((l) => !l.recebido).forEach((l) => {
-      const k = l.vencimento + '|' + l.cliente;
-      soma[k] = (soma[k] || 0) + l.valor;
-    });
-    return Object.entries(soma).map(([k, v]) => {
-      const [dia, cliente] = k.split('|');
-      return { dia, descricao: `${cliente} (Teknisa)`, valor: round2(v), origem: 'teknisa' };
-    });
+  /** Resumo de um relatório de Títulos a Receber, antes de gravar. */
+  function resumeReceber(rel) {
+    const ab = rel.linhas.filter((l) => !l.recebido), rc = rel.linhas.filter((l) => l.recebido);
+    const datas = rel.linhas.map((l) => l.vencimento).sort();
+    const soma = (ls) => round2(ls.reduce((s, l) => s + l.valor, 0));
+    return {
+      lidos: rel.linhas.length, abertos: ab.length, recebidos: rc.length,
+      total_aberto: soma(ab), total_recebido: soma(rc),
+      venc_min: datas[0], venc_max: datas[datas.length - 1],
+    };
   }
 
   // ---------- cálculos ----------
   const abertos = (S) => S.titulos.filter((t) => !t.baixa);
+  const abertosRec = (S) => (S.receber || []).filter((t) => !t.recebido);
 
-  function cpPorDia(S, ini, fim) {
+  function cpPorDia(S, ini, fim, lista) {
     const nomes = S.empresas.map((e) => e.nome);
     const cods = Object.fromEntries(S.empresas.map((e) => [e.codigo, e.nome]));
     const mapa = {};
-    abertos(S).forEach((t) => {
+    (lista || abertos(S)).forEach((t) => {
       if ((ini && t.vencimento < ini) || (fim && t.vencimento > fim)) return;
       const d = (mapa[t.vencimento] = mapa[t.vencimento] || { dia: t.vencimento, valores: Object.fromEntries(nomes.map((n) => [n, 0])), n: 0, total: 0 });
       const nome = cods[t.empresa_cod] || t.empresa_cod;
@@ -171,25 +171,72 @@
   function fluxo(S, fim) {
     const ini = addDias(dataSaldo(S), 1);
     const ab = abertos(S);
-    const ultimo = ab.length ? ab.map((t) => t.vencimento).sort().pop() : ini;
+    const datas = ab.map((t) => t.vencimento).concat(abertosRec(S).map((t) => t.vencimento)).sort();
+    const ultimo = datas.length ? datas[datas.length - 1] : ini;
     fim = fim || (ultimo > ini ? ultimo : ini);
-    const cp = {}, en = {};
+    const cp = {}, en = {}, rc = {};
     ab.forEach((t) => { cp[t.vencimento] = (cp[t.vencimento] || 0) + t.valor; });
-    S.entradas.forEach((e) => { en[e.dia] = (en[e.dia] || 0) + (Number(e.valor) || 0); });
+    // entradas digitadas à mão (as de origem 'teknisa' da versão antiga são ignoradas: agora vêm de Contas a receber)
+    S.entradas.filter((e) => e.origem !== 'teknisa').forEach((e) => { en[e.dia] = (en[e.dia] || 0) + (Number(e.valor) || 0); });
+    abertosRec(S).forEach((t) => { rc[t.vencimento] = (rc[t.vencimento] || 0) + t.valor; });
     let saldo = totalSaldos(S);
     return diasEntre(ini, fim).map((dia) => {
       const aj = S.ajustes[dia] || {};
-      const e = en[dia] || 0, c = cp[dia] || 0, est = aj.estimativa || 0, pag = aj.pag_adiant || 0;
+      const m = en[dia] || 0, r = rc[dia] || 0, e = m + r;
+      const c = cp[dia] || 0, est = aj.estimativa || 0, pag = aj.pag_adiant || 0;
       const saidas = c + est + pag;
       saldo = round2(saldo + e - saidas);
-      return { dia, entradas: round2(e), contas: round2(c), estimativa: est, pag_adiant: pag, saidas: round2(saidas), saldo };
+      return { dia, entradas: round2(e), manual: round2(m), receber: round2(r), contas: round2(c), estimativa: est, pag_adiant: pag, saidas: round2(saidas), saldo };
     });
+  }
+
+  /** Hoje, semana (segunda a domingo), mês e vencidos de uma lista de títulos em aberto. */
+  function periodos(lista, hoje) {
+    hoje = hoje || hojeISO();
+    const off = (SEMANA.indexOf(diaSemana(hoje)) + 6) % 7;      // segunda = 0
+    const semIni = addDias(hoje, -off), semFim = addDias(semIni, 6);
+    const [y, m] = hoje.split('-').map(Number);
+    const mesIni = isoDe(y, m, 1), mesFim = addDias(m === 12 ? isoDe(y + 1, 1, 1) : isoDe(y, m + 1, 1), -1);
+    const soma = (ls) => ({ n: ls.length, total: round2(ls.reduce((s, t) => s + t.valor, 0)) });
+    const entre = (a, b) => lista.filter((t) => t.vencimento >= a && t.vencimento <= b);
+    return {
+      hoje: { ...soma(entre(hoje, hoje)), ini: hoje, fim: hoje },
+      semana: { ...soma(entre(semIni, semFim)), ini: semIni, fim: semFim },
+      mes: { ...soma(entre(mesIni, mesFim)), ini: mesIni, fim: mesFim },
+      vencidos: soma(lista.filter((t) => t.vencimento < hoje)),
+    };
+  }
+
+  // ---------- data/hora da importação ----------
+  function agoraLocal() {
+    const t = new Date();
+    return `${isoDe(t.getFullYear(), t.getMonth() + 1, t.getDate())}T${pad(t.getHours())}:${pad(t.getMinutes())}:${pad(t.getSeconds())}`;
+  }
+  /** Importações antigas (sem lv) foram gravadas em UTC; as novas, em horário local. */
+  function quandoData(imp) {
+    return imp.lv ? new Date(imp.quando) : new Date(imp.quando + 'Z');
+  }
+  function fmtQuando(imp) {
+    const d = quandoData(imp);
+    return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  function ultimaAtualizacao(S, tipo) {
+    const l = (S.imports || []).filter((i) => i.quando && (i.tipo || 'pagar') === tipo)
+      .sort((a, b) => quandoData(b) - quandoData(a));
+    return l.length ? fmtQuando(l[0]) : null;
   }
 
   function topFornecedores(S, n = 5) {
     const m = {};
     abertos(S).forEach((t) => { m[t.fornecedor] = (m[t.fornecedor] || 0) + t.valor; });
     return Object.entries(m).map(([fornecedor, valor]) => ({ fornecedor, valor: round2(valor) }))
+      .sort((a, b) => b.valor - a.valor).slice(0, n);
+  }
+
+  function topClientes(S, n = 5) {
+    const m = {};
+    abertosRec(S).forEach((t) => { m[t.cliente] = (m[t.cliente] || 0) + t.valor; });
+    return Object.entries(m).map(([cliente, valor]) => ({ cliente, valor: round2(valor) }))
       .sort((a, b) => b.valor - a.valor).slice(0, n);
   }
 
@@ -202,7 +249,7 @@
       const pior = neg.reduce((a, b) => (b.saldo < a.saldo ? b : a));
       out.push(['erro', `O saldo projetado fica negativo a partir de ${fmtData(neg[0].dia)}. O pior dia é ${fmtData(pior.dia)}: ${brl(pior.saldo)}.`]);
     }
-    const importadas = new Set((S.imports || []).map((i) => i.empresa_cod));
+    const importadas = new Set((S.imports || []).filter((i) => (i.tipo || 'pagar') === 'pagar').map((i) => i.empresa_cod));
     S.empresas.forEach((e) => {
       if (!importadas.has(e.codigo)) out.push(['aviso', `Ainda não importei o relatório de ${e.nome} (código ${e.codigo}).`]);
     });
@@ -217,15 +264,45 @@
       const v = ab.filter((t) => t.vencimento < hoje);
       if (v.length) out.push(['aviso', `${v.length} títulos em aberto já venceram, somando ${brl(soma(v))}.`]);
     }
-    const u = (S.imports || [])[0];
-    if (u) out.push(['ok', `Último import: ${u.quando.replace('T', ' ')} (${u.arquivo}).`]);
+    const rec = abertosRec(S);
+    if (!(S.receber || []).length) out.push(['aviso', 'Nenhum relatório de contas a receber foi importado ainda.']);
+    else {
+      const somaR = (ls) => round2(ls.reduce((s, t) => s + t.valor, 0));
+      const rh = rec.filter((t) => t.vencimento === hoje);
+      if (rh.length) out.push(['info', `A receber hoje: ${rh.length} títulos, somando ${brl(somaR(rh))}.`]);
+      const rv = rec.filter((t) => t.vencimento < hoje);
+      if (rv.length) out.push(['aviso', `${rv.length} títulos a receber já venceram, somando ${brl(somaR(rv))}.`]);
+    }
+    const up = ultimaAtualizacao(S, 'pagar'), ur = ultimaAtualizacao(S, 'receber');
+    if (up || ur) out.push(['ok', `Última atualização — contas a pagar: ${up || 'nunca'} · contas a receber: ${ur || 'nunca'}.`]);
     else out.push(['aviso', 'Nenhum relatório do Teknisa foi importado ainda.']);
     return out;
   }
 
+  // ---- Aplicações financeiras
+  const aliqIR = (dias) => (dias <= 180 ? 0.225 : dias <= 360 ? 0.2 : dias <= 720 ? 0.175 : 0.15);
+  function simulaAplic(valor, taxaAno, dias) {          // 252 dias úteis por ano, como na planilha
+    const ano = valor * taxaAno, mes = ano / 12, dia = ano / 252, ir = aliqIR(dias);
+    return { ir, ano: round2(ano), mes: round2(mes), dia: round2(dia),
+      liqAno: round2(ano * (1 - ir)), liqMes: round2(mes * (1 - ir)), liqDia: round2(dia * (1 - ir)) };
+  }
+  function resumoAplic(ap) {                            // ap = {itens, resgates, limite}
+    const itens = (ap && ap.itens) || [], limite = Number(ap && ap.limite) || 0;
+    const porEmp = {};
+    itens.forEach((a) => {
+      const k = a.empresa || '?';
+      porEmp[k] = porEmp[k] || { empresa: k, investido: 0, atual: 0, n: 0 };
+      porEmp[k].investido += Number(a.investido) || 0; porEmp[k].atual += Number(a.atual) || 0; porEmp[k].n++;
+    });
+    const lista = Object.values(porEmp).map((x) => ({ ...x, investido: round2(x.investido), atual: round2(x.atual), rend: round2(x.atual - x.investido) }));
+    const investido = round2(lista.reduce((s, x) => s + x.investido, 0)), atual = round2(lista.reduce((s, x) => s + x.atual, 0));
+    return { lista, investido, atual, rend: round2(atual - investido), limite, disponivel: round2(atual - limite) };
+  }
+
   root.Fin = {
     SEMANA, round2, addDias, diaSemana, hojeISO, fmtData, fmtDiaMes, diasEntre, brl, norm, parseNum, parseData,
-    parseRelatorio, resumePagar, entradasDoReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, alertas,
+    parseRelatorio, resumePagar, resumeReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, topClientes,
+    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fin;
 })(typeof window !== 'undefined' ? window : globalThis);
