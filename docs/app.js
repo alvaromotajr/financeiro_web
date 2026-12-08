@@ -1,7 +1,7 @@
 /* SISTEMA FINANCEIRO - telas. As regras de cálculo ficam em logic.js. */
 (function () {
   'use strict';
-  const VERSAO = 'v0.5.0';
+  const VERSAO = 'v0.7.0';
   const F = window.Fin;
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -59,8 +59,15 @@
     await lotes(ops);
   }
 
+  // as 3 unidades (CNPJs): DBSB, 3AB M e 3AB F (no Teknisa, 3AB M e F saem juntas no código 02)
+  const unidades = () => (S.config && Array.isArray(S.config.unidades) && S.config.unidades.length ? S.config.unidades : ['DBSB', '3AB M', '3AB F']);
+  const prim = (x) => F.norm(x).split(' ')[0];
+  const empDaUnidade = (u) => { const e = (S.empresas || []).find((x) => prim(x.nome) === prim(u)); return e ? e.codigo : ((S.empresas || [])[0] || {}).codigo; };
+  const unidadeDe = (t) => t.unidade || (t.empresa_cod === empDaUnidade(unidades()[0]) ? unidades()[0] : unidades()[1] || unidades()[0]);
+  const unidadeDoBanco = (banco) => { const b = F.norm(banco); return unidades().find((u) => b.startsWith(F.norm(u))) || null; };
+
   async function carrega() {
-    const corte = F.addDias(F.hojeISO(), -90);
+    const corte = [F.addDias(F.hojeISO(), -90), F.hojeISO().slice(0, 4) + '-01-01'].sort()[0];   // guarda o ano todo (impostos e faturamento)
     const [empresas, titulos, ajustes, saldos, entradas, config, imports] = await Promise.all([
       lista('empresas'),
       lista('titulos', (c) => c.where('vencimento', '>=', corte)),
@@ -174,7 +181,7 @@
 
   // ---------------------------------------------------------------- estrutura
   const PAGINAS = [['inicio', 'Início'], ['contas', 'Contas a pagar'], ['receber', 'Contas a receber'],
-    ['saldos', 'Saldos e fluxo de caixa'], ['aplic', 'Aplicações'], ['diretor', 'Painel do diretor'], ['cadastros', 'Cadastros']];
+    ['saldos', 'Saldos e fluxo de caixa'], ['aplic', 'Aplicações'], ['fat', 'Faturamento e impostos'], ['dre', 'DRE'], ['diretor', 'Painel do diretor'], ['cadastros', 'Cadastros']];
 
   function desenha() {
     const admin = user.perfil === 'admin';
@@ -190,7 +197,7 @@
   }
 
   function pg() {
-    const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, diretor: pDiretor, cadastros: pCadastros }[pagina];
+    const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, fat: pFat, dre: pDre, diretor: pDiretor, cadastros: pCadastros }[pagina];
     $('#pg').innerHTML = fn();
     if (pagina === 'contas') recalcContas();
   }
@@ -403,13 +410,13 @@
 
   // ---------------------------------------------------------------- Contas a receber
   function pReceber() {
-    const optsEmp = (sel) => S.empresas.map((e) => `<option value="${esc(e.codigo)}" ${e.codigo === sel ? 'selected' : ''}>${esc(e.nome)}</option>`).join('');
+    const optsEmp = (sel) => unidades().map((u) => `<option ${u === sel ? 'selected' : ''}>${esc(u)}</option>`).join('');
     const prev = recPend.map((p, i) => {
       if (p.erro) return `<div class="alerta erro"><b>ERRO</b><span>${esc(p.nome)}: ${esc(p.erro)}</span></div>`;
       if (p.rel.tipo !== 'receber') return `<div class="alerta aviso"><b>AVISO</b><span>${esc(p.nome)} é de Títulos a Pagar. Importe esse na tela Contas a pagar.</span></div>`;
       const r = p.resumo;
       return `<div class="alerta ok"><b>LIDO</b><span>${esc(p.nome)}: ${r.lidos} títulos, ${r.abertos} a receber (${F.brl(r.total_aberto)}) e ${r.recebidos} já recebidos (${F.brl(r.total_recebido)}). Vencimentos de ${F.fmtData(r.venc_min)} a ${F.fmtData(r.venc_max)}.</span></div>
-        <div class="form"><label>Esse arquivo é de qual empresa?<select data-recemp="${i}">${optsEmp(p.emp)}</select></label></div>
+        <div class="form"><label>Esse arquivo é de qual empresa (CNPJ)?<select data-recemp="${i}">${optsEmp(p.emp)}</select></label></div>
         ${p.rel.invalidas ? `<div class="alerta aviso"><b>AVISO</b><span>${p.rel.invalidas} linhas inválidas foram ignoradas.</span></div>` : ''}`;
     }).join('');
     const podeGravar = recPend.some((p) => !p.erro && p.rel.tipo === 'receber');
@@ -449,10 +456,10 @@
       if (p.erro || p.rel.tipo !== 'receber') continue;
       const r = p.resumo, emp = p.emp;
       const velhos = (await lista('titulos', (c) => c.where('vencimento', '>=', r.venc_min).where('vencimento', '<=', r.venc_max)))
-        .filter((t) => t.tipo === 'receber' && t.empresa_cod === emp);
+        .filter((t) => t.tipo === 'receber' && unidadeDe(t) === emp);
       const ops = velhos.map((t) => ({ tipo: 'del', ref: db.collection('titulos').doc(t.id) }));
-      p.rel.linhas.forEach((l) => ops.push({ tipo: 'set', ref: db.collection('titulos').doc(), data: { tipo: 'receber', empresa_cod: emp, vencimento: l.vencimento, cliente: l.cliente, cnpj: l.cnpj, valor: l.valor, nf: l.nf, recebido: l.recebido } }));
-      ops.push({ tipo: 'set', ref: db.collection('imports').doc(), data: { tipo: 'receber', lv: 1, quando, usuario: user.usuario, arquivo: p.nome, empresa_cod: emp, lidos: r.lidos, abertos: r.abertos, baixados: r.recebidos, total_aberto: r.total_aberto, venc_min: r.venc_min, venc_max: r.venc_max } });
+      p.rel.linhas.forEach((l) => ops.push({ tipo: 'set', ref: db.collection('titulos').doc(), data: { tipo: 'receber', unidade: emp, empresa_cod: empDaUnidade(emp), vencimento: l.vencimento, cliente: l.cliente, cnpj: l.cnpj, valor: l.valor, nf: l.nf, recebido: l.recebido } }));
+      ops.push({ tipo: 'set', ref: db.collection('imports').doc(), data: { tipo: 'receber', lv: 1, quando, usuario: user.usuario, arquivo: p.nome, unidade: emp, empresa_cod: empDaUnidade(emp), lidos: r.lidos, abertos: r.abertos, baixados: r.recebidos, total_aberto: r.total_aberto, venc_min: r.venc_min, venc_max: r.venc_max } });
       await lotes(ops);
       total += r.total_aberto;
     }
@@ -460,6 +467,115 @@
     await carrega();
     pg();
     toast(`Gravado. Total a receber importado: ${F.brl(total)}.`);
+  }
+
+  // ---------------------------------------------------------------- Faturamento e impostos
+  let fatAno = new Date().getFullYear(), fatModo = 'venc';
+  const MES3 = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+  const soma12 = (v) => F.round2(v.reduce((s, x) => s + x, 0));
+  function linhaMes(rot, v, cls) {
+    return `<tr class="${cls || ''}"><td class="txt nw">${esc(rot)}</td>${v.map((x) => `<td>${x ? F.brl(x) : '—'}</td>`).join('')}<td><b>${F.brl(soma12(v))}</b></td></tr>`;
+  }
+  const cabMes = (p) => `<thead><tr><th class="txt">${p}</th>${MES3.map((m) => `<th>${m}</th>`).join('')}<th>Acumulado</th></tr></thead>`;
+  function pFat() {
+    const fat = F.faturamentoAno(S, fatAno, unidadeDe), imp = F.impostosAno(S, fatAno, fatModo);
+    const un = unidades(), nomeEmp = Object.fromEntries(S.empresas.map((e) => [e.codigo, e.nome]));
+    const soma = (arrs) => MES3.map((_, i) => F.round2(arrs.reduce((s, a) => s + ((a || [])[i] || 0), 0)));
+    const zero = Array(12).fill(0);
+    const unPorEmp = (cod) => un.filter((u) => empDaUnidade(u) === cod);
+    const blocos = S.empresas.map((e) => {
+      const d = imp[e.codigo] || { cats: {}, tributos: zero, encargos: zero };
+      const fe = soma(unPorEmp(e.codigo).map((u) => fat[u]));
+      const trib = F.IMPOSTOS.filter((c) => d.cats[c]), enc = F.ENCARGOS.filter((c) => d.cats[c]);
+      const rel = MES3.map((_, i) => (fe[i] ? d.tributos[i] / fe[i] : 0));
+      const relAc = soma12(fe) ? soma12(d.tributos) / soma12(fe) : 0;
+      const pct = (x) => (x ? (x * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1, minimumFractionDigits: 1 }) + '%' : '—');
+      return `<section class="card"><h2>${esc(e.nome)} (código ${esc(e.codigo)})</h2>
+        <div class="rolagem"><table>${cabMes('Impostos')}<tbody>
+          ${trib.map((c) => linhaMes(c, d.cats[c])).join('') || `<tr><td class="txt nota" colspan="14">Nenhum imposto identificado neste ano. Importe o contas a pagar dos meses.</td></tr>`}
+          ${linhaMes('TOTAL IMPOSTOS', d.tributos, 'total')}
+          ${enc.map((c) => linhaMes(c, d.cats[c])).join('')}
+          ${enc.length ? linhaMes('TOTAL ENCARGOS', d.encargos, 'total') : ''}
+          ${linhaMes('FATURAMENTO', fe)}
+          <tr><td class="txt nw">Impostos ÷ faturamento</td>${rel.map((x) => `<td>${pct(x)}</td>`).join('')}<td><b>${pct(relAc)}</b></td></tr>
+        </tbody></table></div></section>`;
+    }).join('');
+    const nomesFat = Object.keys(fat);
+    const unFat = [...un, ...nomesFat.filter((u) => !un.includes(u))];
+    return titulo('Faturamento e impostos', 'Impostos identificados pelo nome no contas a pagar do Teknisa') + `
+      <section class="card"><div class="form">
+        <label>Ano<select id="fat-ano">${[0, 1, 2].map((k) => new Date().getFullYear() - k).map((a) => `<option ${a === fatAno ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+        <label>Mês dos impostos<select id="fat-modo"><option value="venc" ${fatModo === 'venc' ? 'selected' : ''}>Mês do vencimento</option><option value="comp" ${fatModo === 'comp' ? 'selected' : ''}>Competência (mês anterior ao vencimento)</option></select></label></div>
+        <p class="nota">Só entram os meses que você já importou do Teknisa (contas a pagar e a receber). Impostos pagos e a pagar contam juntos.</p></section>
+      <section class="card"><h2>Faturamento por empresa (CNPJ)</h2>
+        <div class="rolagem"><table>${cabMes('Empresa')}<tbody>
+          ${unFat.map((u) => linhaMes(u, fat[u] || zero)).join('')}
+          ${linhaMes('TOTAL', soma(unFat.map((u) => fat[u])), 'total')}
+        </tbody></table></div>
+        <p class="nota">Faturamento = títulos a receber do Teknisa, no mês do vencimento. Na tela Contas a receber, escolha a empresa (CNPJ) de cada arquivo.</p></section>
+      ${blocos}
+      <section class="card"><p class="nota">No Teknisa, 3AB matriz e filial saem juntas (código 02), por isso os impostos e encargos da 3AB aparecem somados. O faturamento já é separado por CNPJ.</p></section>`;
+  }
+
+  // ---------------------------------------------------------------- DRE
+  let dreAno = new Date().getFullYear(), dreM = Math.max(1, new Date().getMonth()), draftDre = null;   // mês padrão = mês anterior
+  const DRE_CAMPOS = [['custos', 'Custos (alimentos, insumos)'], ['folha', 'Folha de pagamento (total do mês, do RH)'], ['despesas', 'Despesas (adm, comerciais)'], ['invest', 'Resultado de investimentos'], ['financ', 'Custo financeiro']];
+  const dreSalvo = () => (S.config && S.config.dre) || {};
+  function dreEntSalva(ano, m) {
+    const g = (e) => ((dreSalvo()[ano] || {})[e] || {})[m] || {};
+    return { DBSB: { ...g('DBSB') }, '3AB': { ...g('3AB') } };
+  }
+  function dreCalc(ano, m, ent) {
+    const fat = F.faturamentoAno(S, ano, unidadeDe), imp = F.impostosAno(S, ano, fatModo);
+    const codD = empDaUnidade(unidades()[0]), outro = S.empresas.find((e) => e.codigo !== codD);
+    const rec = (ehD) => unidades().filter((u) => (empDaUnidade(u) === codD) === ehD).reduce((s, u) => s + (((fat[u] || [])[m - 1]) || 0), 0);
+    const iD = imp[codD] || { cats: {}, tributos: [], encargos: [] };
+    const i3 = (outro && imp[outro.codigo]) || { cats: {}, tributos: [], encargos: [] };
+    const impD = ['PIS', 'COFINS', 'ICMS', 'ISS'].reduce((s, c) => s + (((iD.cats[c] || [])[m - 1]) || 0), 0);   // IRPJ/CSLL entram como provisão
+    const dbsb = F.dreMes({ ...ent.DBSB, receita: rec(true), impostos: impD, encargos: (iD.encargos || [])[m - 1] || 0, presumido: true });
+    const tres = F.dreMes({ ...ent['3AB'], receita: rec(false), impostos: (i3.tributos || [])[m - 1] || 0, encargos: (i3.encargos || [])[m - 1] || 0, presumido: false });
+    return { dbsb, tres, grupo: F.somaDre(dbsb, tres) };
+  }
+  const DRE_LIN = [['receita', 'RECEITA BRUTA'], ['impostos', '(-) IMPOSTOS'], ['rl', 'RECEITA LÍQUIDA', 1], ['custos', '(-) CUSTOS (ALIMENTOS, INSUMOS)'], ['salarios', '(-) SALÁRIOS E ENCARGOS'], ['lb', 'LUCRO BRUTO', 1], ['despesas', '(-) DESPESAS (ADM, COMERCIAIS)'], ['lo', 'LUCRO OPERACIONAL', 1], ['invest', 'RESULTADO DE INVESTIMENTOS'], ['financ', '(-) CUSTO FINANCEIRO'], ['lair', 'LUCRO ANTES DO IR', 1], ['irpj', '(-) PROVISÃO IRPJ'], ['csll', '(-) PROVISÃO CSLL'], ['resultado', 'RESULTADO DA COMPETÊNCIA', 1]];
+  function dreTabela() {
+    const c = dreCalc(dreAno, dreM, draftDre);
+    const cel = (v) => `<td class="${v < 0 ? 'neg' : ''}">${F.brl(v)}</td>`;
+    const anoRes = Array.from({ length: 12 }, (_, i) => dreCalc(dreAno, i + 1, i + 1 === dreM ? draftDre : dreEntSalva(dreAno, i + 1)));
+    const linhaAno = (rot, k) => `<tr><td class="txt nw">${rot}</td>${anoRes.map((x) => cel(x[k].resultado)).join('')}<td class="${anoRes.reduce((s, x) => s + x[k].resultado, 0) < 0 ? 'neg' : ''}"><b>${F.brl(F.round2(anoRes.reduce((s, x) => s + x[k].resultado, 0)))}</b></td></tr>`;
+    return `<section class="card"><h2>DRE de ${MESES[dreM - 1]}/${dreAno}</h2>
+      <div class="rolagem"><table><thead><tr><th class="txt"></th><th>DBSB</th><th>3AB (M e F)</th><th>Grupo 3AB</th></tr></thead><tbody>
+      ${DRE_LIN.map(([k, r, t]) => `<tr class="${t ? 'total' : ''}"><td class="txt nw">${r}</td>${cel(c.dbsb[k])}${cel(c.tres[k])}${cel(c.grupo[k])}</tr>`).join('')}
+      </tbody></table></div>
+      <p class="nota">Receita = faturamento do Teknisa (a receber). Impostos, FGTS e INSS vêm do contas a pagar. DBSB: Lucro Presumido (IRPJ e CSLL provisionados). 3AB: Simples (DAS).</p></section>
+      <section class="card"><h2>Resultado da competência, mês a mês (${dreAno})</h2>
+      <div class="rolagem"><table>${cabMes('')}<tbody>${linhaAno('DBSB', 'dbsb')}${linhaAno('3AB', 'tres')}${linhaAno('Grupo 3AB', 'grupo')}</tbody></table></div>
+      <p class="nota">Meses sem custos e folha preenchidos ainda mostram resultado incompleto.</p></section>`;
+  }
+  function pDre() {
+    if (!draftDre) draftDre = dreEntSalva(dreAno, dreM);
+    const campos = (emp, nome) => `<div class="card"><h2>${nome}</h2><div class="form">${DRE_CAMPOS.map(([k, r]) => `<label>${r}<input class="moeda" inputmode="decimal" data-dre="${emp}|${k}" value="${esc(draftDre[emp][k] ? F.brl(draftDre[emp][k]) : '')}"></label>`).join('')}</div></div>`;
+    return titulo('DRE', 'Demonstrativo de resultado por mês') + `
+      <section class="card"><div class="form">
+        <label>Ano<select id="dre-ano">${[0, 1, 2].map((k) => new Date().getFullYear() - k).map((a) => `<option ${a === dreAno ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+        <label>Mês<select id="dre-mes">${MESES.map((m, i) => `<option value="${i + 1}" ${i + 1 === dreM ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+        <label>Mês dos impostos<select id="fat-modo2"><option value="venc" ${fatModo === 'venc' ? 'selected' : ''}>Mês do vencimento</option><option value="comp" ${fatModo === 'comp' ? 'selected' : ''}>Competência (mês anterior ao vencimento)</option></select></label></div></section>
+      <div id="dre-res">${dreTabela()}</div>
+      <section class="linhas">${campos('DBSB', 'DBSB: valores do mês')}${campos('3AB', '3AB: valores do mês')}</section>
+      <div class="acoes"><button class="btn pri" data-act="salvar-dre">Salvar valores do mês</button></div>
+      <p class="nota">O que não vem do Teknisa você digita aqui, uma vez por mês. A folha de pagamento é o total do mês (como na aba FO).</p>`;
+  }
+  async function salvarDre() {
+    const todo = JSON.parse(JSON.stringify(dreSalvo()));
+    todo[dreAno] = todo[dreAno] || {};
+    ['DBSB', '3AB'].forEach((e) => {
+      todo[dreAno][e] = todo[dreAno][e] || {};
+      todo[dreAno][e][dreM] = Object.fromEntries(DRE_CAMPOS.map(([k]) => [k, Number(F.parseNum(draftDre[e][k])) || 0]));
+    });
+    await db.collection('config').doc('dre').set({ valor: todo });
+    await carrega();
+    draftDre = null;
+    pg();
+    toast('Valores do mês salvos.');
   }
 
   // ---------------------------------------------------------------- Aplicações
@@ -486,18 +602,18 @@
     }
     return out;
   }
-  const empDoTitular = (tit) => { const n = F.norm(tit); const e = S.empresas.find((x) => n.startsWith(F.norm(x.nome).split(' ')[0])); return e ? e.nome : ((S.empresas[0] || {}).nome || ''); };
+  const empDoPdf = (d) => { const num = F.norm(d.conta); const sd = S.saldos.find((x) => num && F.norm(x.conta).includes(num)); return (sd && unidadeDoBanco(sd.banco)) || unidades().find((u) => prim(u) === prim(d.titular)) || unidades()[0]; };
   async function lerAplicPdfs(files) {
     aplicPdfPend = [];
     for (const f of files) {
-      try { const d = F.parseAplicPdf(await textoPdf(f)); aplicPdfPend.push({ nome: f.name, d, empresa: empDoTitular(d.titular) }); }
+      try { const d = F.parseAplicPdf(await textoPdf(f)); aplicPdfPend.push({ nome: f.name, d, empresa: empDoPdf(d) }); }
       catch (e) { aplicPdfPend.push({ nome: f.name, erro: e.message || String(e) }); }
     }
     pg();
   }
   function blocoAplicPdf() {
     const prev = aplicPdfPend.map((p, i) => p.erro ? `<div class="alerta erro"><b>ERRO</b><span>${esc(p.nome)}: ${esc(p.erro)}</span></div>` : `<div class="alerta ok"><b>LIDO</b><span>Aplicação nº ${esc(p.d.num)} (${esc(p.d.titular)}): posição em ${F.fmtData(p.d.posicao)}, bruto ${F.brl(p.d.bruto)}, disponível (líquido) ${p.d.liquido == null ? '—' : F.brl(p.d.liquido)}. Rendimento do período: ${F.brl(p.d.rendimento)} em ${p.d.dias} dias.</span></div>
-      <div class="form"><label>Empresa<select data-apsel="${i}">${S.empresas.map((x) => `<option ${x.nome === p.empresa ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label></div>`).join('');
+      <div class="form"><label>Empresa (CNPJ)<select data-apsel="${i}">${unidades().map((x) => `<option ${x === p.empresa ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label></div>`).join('');
     const ok = aplicPdfPend.some((p) => !p.erro);
     return `<section class="card"><h2>Atualizar pelos extratos de aplicação (PDF)</h2>
       <label class="soltar" style="cursor:pointer"><b>Escolha os PDFs "Extrato de apropriação diária" do Sicoob</b>
@@ -531,7 +647,7 @@
     if (!draftAplic) draftAplic = ap.itens.map((a) => ({ ...a }));
     if (!draftResg) draftResg = ap.resgates.map((r) => ({ ...r }));
     if (draftLimite == null) draftLimite = F.brl(ap.limite);
-    const nomes = S.empresas.map((e) => e.nome);
+    const nomes = unidades();
     const r = F.resumoAplic({ itens: ap.itens, limite: ap.limite });
     const sm = F.simulaAplic(num(sim.valor), num(sim.taxa) / 100, Number(sim.dias) || 0);
     const comp = (c) => `<td>${F.brl(c)}</td>`;
@@ -551,7 +667,7 @@
       <section class="card"><h2>Aplicações</h2>
         <p class="nota">Digite o valor atual de cada aplicação quando atualizar o extrato do Sicoob.</p>
         <div class="rolagem"><table><thead><tr><th class="txt">Empresa</th><th>Nº</th><th class="txt">Data</th><th>Investido</th><th>Valor atual (bruto)</th><th>Líquido</th><th class="txt">Posição em</th><th>% CDI</th><th></th></tr></thead><tbody>
-        ${draftAplic.map((a, i) => `<tr><td class="txt"><select data-d="aplic" data-i="${i}" data-c="empresa">${nomes.map((n) => `<option ${n === a.empresa ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td>
+        ${draftAplic.map((a, i) => `<tr><td class="txt"><select data-d="aplic" data-i="${i}" data-c="empresa">${(nomes.includes(a.empresa) || !a.empresa ? nomes : [...nomes, a.empresa]).map((n) => `<option ${n === a.empresa ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td>
           <td>${campo('aplic', i, 'num', a.num, 'inputmode="numeric" style="min-width:70px"')}</td>
           <td class="txt"><input type="date" data-d="aplic" data-i="${i}" data-c="data" value="${esc(a.data || '')}"></td>
           <td>${campo('aplic', i, 'investido', mv(a.investido), 'class="moeda" inputmode="decimal"')}</td>
@@ -650,9 +766,8 @@
       const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
       const ext = F.parseExtrato(rows);
       const i = acha(f.name);
-      const nomes = S.empresas.map((e) => e.nome);
       const gu = S.saldos[i >= 0 ? i : 0];
-      const emp = nomes.find((n) => gu && F.norm(gu.banco).startsWith(F.norm(n).split(' ')[0])) || nomes[0] || '';
+      const emp = (gu && unidadeDoBanco(gu.banco)) || unidades()[0];
       extratoPend = { nome: f.name, ext, conta: String(i >= 0 ? i : 0), empresa: emp };
     } catch (e) { extratoPend = { nome: f.name, erro: e.message || String(e) }; }
     pg();
@@ -665,7 +780,7 @@
       const e = p.ext;
       prev = `<div class="alerta ok"><b>LIDO</b><span>${esc(p.nome)}: saldo final de ${F.fmtData(e.dataSaldo)} = ${F.brl(e.saldo)}. ${e.movs.length} movimentos de aplicação/resgate RDC.</span></div>
         <div class="form"><label>Conta que recebe esse saldo<select data-extsel="conta">${S.saldos.map((s, i) => `<option value="${i}" ${String(i) === p.conta ? 'selected' : ''}>${esc(s.banco)} (${esc(s.conta)})</option>`).join('')}</select></label>
-        <label>Empresa das aplicações<select data-extsel="empresa">${S.empresas.map((x) => `<option ${x.nome === p.empresa ? 'selected' : ''}>${esc(x.nome)}</option>`).join('')}</select></label></div>
+        <label>Empresa das aplicações (CNPJ)<select data-extsel="empresa">${unidades().map((x) => `<option ${x === p.empresa ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label></div>
         ${e.movs.length ? `<div class="rolagem"><table><thead><tr><th class="txt">Data</th><th class="txt">Aplicação</th><th class="txt">Tipo</th><th>Valor</th></tr></thead><tbody>${e.movs.map((m) => `<tr><td class="txt">${F.fmtData(m.data)}</td><td class="txt">Nº ${esc(m.num)}</td><td class="txt">${m.tipo === 'resgate' ? 'Resgate' : 'Aplicação'}</td><td>${F.brl(m.valor)}</td></tr>`).join('')}</tbody></table></div>` : ''}
         <div class="acoes"><button class="btn pri" data-act="gravar-extrato">Gravar saldo e movimentos</button></div>`;
     }
@@ -835,8 +950,9 @@
       'av-min': () => { const o = avLer(); o['min_' + el.dataset.id] = !o['min_' + el.dataset.id]; avGravar(o); pg(); },
       'av-mostrar': () => { const o = avLer(); Object.keys(o).forEach((k) => { if (k[0] === 'a' && typeof o[k] === 'number') delete o[k]; }); avMem = {}; try { localStorage.setItem(AV, JSON.stringify(o)); } catch (e) { /* ok */ } pg(); },
       'gravar-extrato': gravarExtrato,
+      'salvar-dre': salvarDre,
       'gravar-aplic-pdf': gravarAplicPdf,
-      'add-aplic': () => { draftLimite = $('#ap-limite').value; draftAplic.push({ empresa: (S.empresas[0] || {}).nome || '', num: '', data: '', investido: 0, atual: 0, cdi: '' }); pg(); },
+      'add-aplic': () => { draftLimite = $('#ap-limite').value; draftAplic.push({ empresa: unidades()[0], num: '', data: '', investido: 0, atual: 0, cdi: '' }); pg(); },
       'del-aplic': () => { draftLimite = $('#ap-limite').value; draftAplic.splice(i, 1); pg(); },
       'add-resg': () => { draftLimite = $('#ap-limite').value; draftResg.unshift({ data: F.hojeISO(), aplicacao: '', valor: 0, motivo: '', retorno: '' }); pg(); },
       'del-resg': () => { draftLimite = $('#ap-limite').value; draftResg.splice(i, 1); pg(); },
@@ -869,6 +985,10 @@
       const v = F.parseNum(t.value);
       a[t.dataset.c] = Number.isFinite(v) && v > 0 ? v : 0;
       recalcContas();
+    } else if (t.dataset.dre) {
+      const [e, k] = t.dataset.dre.split('|');
+      draftDre[e][k] = F.parseNum(t.value) || 0;
+      $('#dre-res').innerHTML = dreTabela();
     } else if (t.id === 'sim-valor' || t.id === 'sim-taxa' || t.id === 'sim-dias') {
       sim = { valor: $('#sim-valor').value, taxa: $('#sim-taxa').value, dias: $('#sim-dias').value };
       $('#sim-res').innerHTML = simHtml(F.simulaAplic(num(sim.valor), num(sim.taxa) / 100, Number(sim.dias) || 0));
@@ -887,7 +1007,7 @@
     if (t.classList && t.classList.contains('moeda')) { const n = F.parseNum(t.value); t.value = n == null || !Number.isFinite(n) ? '' : F.brl(n); }
     if (t.id === 'arq-pagar') { pendentes = await lerArquivos(Array.from(t.files)); pg(); }
     else if (t.id === 'arq-receber') {
-      recPend = (await lerArquivos(Array.from(t.files))).map((p) => ({ ...p, emp: (S.empresas[0] || {}).codigo || '' }));
+      recPend = (await lerArquivos(Array.from(t.files))).map((p) => ({ ...p, emp: unidades()[0] }));
       pg();
     } else if (t.dataset.recemp != null && t.dataset.recemp !== '') { recPend[Number(t.dataset.recemp)].emp = t.value; }
     else if (t.id === 'arq-aplic') { await lerAplicPdfs(Array.from(t.files)); }
@@ -901,6 +1021,11 @@
       filtroRec = { ini: $('#fr-ini').value || filtroRec.ini, fim: $('#fr-fim').value || filtroRec.fim };
       pg();
     } else if (t.id === 'f-dia') { diaSel = t.value; pg(); }
+    else if (t.id === 'dre-ano') { dreAno = Number(t.value); draftDre = null; pg(); }
+    else if (t.id === 'dre-mes') { dreM = Number(t.value); draftDre = null; pg(); }
+    else if (t.id === 'fat-modo2') { fatModo = t.value; pg(); }
+    else if (t.id === 'fat-ano') { fatAno = Number(t.value); pg(); }
+    else if (t.id === 'fat-modo') { fatModo = t.value; pg(); }
     else if (t.id === 'fr-dia') { diaSelRec = t.value; pg(); }
   }));
 

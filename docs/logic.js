@@ -350,10 +350,83 @@
     };
   }
 
+  // ---- Impostos (identificados pelo nome no contas a pagar do Teknisa) e faturamento
+  const IMPOSTOS = ['PIS', 'COFINS', 'ICMS', 'IRPJ', 'CSLL', 'ISS', 'IRRF', 'DAS'];
+  const ENCARGOS = ['FGTS', 'INSS'];
+  function classificaImposto(t) {
+    const casa = (x) => {
+      if (/simples nacional|^das\s*($|[-–(\/:]|parc|\d)|\bdas (parc|\d)/.test(x)) return 'DAS';   // "das" sozinho é só a palavra (ex.: Distribuidora das Américas)
+      if (/\bfgts\b/.test(x)) return 'FGTS';
+      if (/\binss\b/.test(x)) return 'INSS';
+      if (/\bcofins\b/.test(x)) return 'COFINS';
+      if (/\bpis\b/.test(x)) return 'PIS';
+      if (/\bicms\b/.test(x)) return 'ICMS';
+      if (/\birpj\b/.test(x)) return 'IRPJ';
+      if (/\bcsll\b/.test(x)) return 'CSLL';
+      if (/\bissqn?\b/.test(x)) return 'ISS';
+      if (/\birrf\b/.test(x)) return 'IRRF';
+      return null;
+    };
+    return casa(norm(t.fornecedor)) || casa(norm(t.descricao));   // o nome do fornecedor manda; a descrição só ajuda
+  }
+  const mesDe = (iso, modo) => {                       // modo 'comp' = competência (mês anterior ao vencimento)
+    let a = Number(iso.slice(0, 4)), m = Number(iso.slice(5, 7));
+    if (modo === 'comp') { m -= 1; if (m === 0) { m = 12; a -= 1; } }
+    return { a, m };
+  };
+  function impostosAno(S, ano, modo) {                 // -> { [empresa_cod]: { cats: {PIS:[12 meses]}, total:[12], encargos:[12], tributos:[12] } }
+    const out = {};
+    (S.titulos || []).forEach((t) => {
+      const cat = classificaImposto(t);
+      if (!cat) return;
+      const { a, m } = mesDe(t.vencimento, modo);
+      if (a !== ano) return;
+      const e = (out[t.empresa_cod] = out[t.empresa_cod] || { cats: {}, tributos: Array(12).fill(0), encargos: Array(12).fill(0) });
+      const v = (e.cats[cat] = e.cats[cat] || Array(12).fill(0));
+      v[m - 1] = round2(v[m - 1] + t.valor);
+      const alvo = ENCARGOS.includes(cat) ? e.encargos : e.tributos;
+      alvo[m - 1] = round2(alvo[m - 1] + t.valor);
+    });
+    return out;
+  }
+  function faturamentoAno(S, ano, unidadeDe) {         // faturamento = títulos a receber (recebidos ou não) por mês de vencimento
+    const out = {};
+    (S.receber || []).forEach((t) => {
+      if (Number(t.vencimento.slice(0, 4)) !== ano) return;
+      const u = unidadeDe(t), m = Number(t.vencimento.slice(5, 7));
+      const v = (out[u] = out[u] || Array(12).fill(0));
+      v[m - 1] = round2(v[m - 1] + t.valor);
+    });
+    return out;
+  }
+
+  // ---- DRE mensal (mesma lógica da aba DRE da planilha)
+  function dreMes(p) {            // p: receita, impostos, encargos, custos, folha, despesas, invest, financ, presumido (true = Lucro Presumido)
+    const n = (x) => Number(x) || 0;
+    const receita = n(p.receita), impostos = n(p.impostos), custos = n(p.custos), despesas = n(p.despesas);
+    const salarios = n(p.folha) + n(p.encargos) - despesas;   // na planilha, as despesas adm saem da folha
+    const rl = receita - impostos, lb = rl - custos - salarios, lo = lb - despesas;
+    const lair = lo + n(p.invest) - n(p.financ);
+    let irpj = 0, csll = 0;
+    if (p.presumido) {
+      const base = receita * 0.08;
+      irpj = base > 20000 ? base * 0.15 + (base - 20000) * 0.1 : base * 0.15;
+      csll = receita * 0.12 * 0.09;
+    }
+    const r = round2;
+    return { receita: r(receita), impostos: r(impostos), rl: r(rl), custos: r(custos), salarios: r(salarios), lb: r(lb), despesas: r(despesas),
+      lo: r(lo), invest: r(n(p.invest)), financ: r(n(p.financ)), lair: r(lair), irpj: r(irpj), csll: r(csll), resultado: r(lair - irpj - csll) };
+  }
+  function somaDre(a, b) {
+    const o = {};
+    Object.keys(a).forEach((k) => { o[k] = round2(a[k] + b[k]); });
+    return o;
+  }
+
   root.Fin = {
     SEMANA, round2, addDias, diaSemana, hojeISO, fmtData, fmtDiaMes, diasEntre, brl, norm, parseNum, parseData,
     parseRelatorio, resumePagar, resumeReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, topClientes,
-    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf,
+    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fin;
 })(typeof window !== 'undefined' ? window : globalThis);

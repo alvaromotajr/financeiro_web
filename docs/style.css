@@ -122,3 +122,7 @@ label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;
 .avbtn button{border:1px solid currentColor;background:transparent;color:inherit;border-radius:6px;min-height:32px;padding:0 10px;font-size:12px;font-weight:600}
 td input.moeda{min-width:130px}
 @media (max-width:820px){.alerta{flex-wrap:wrap}.avbtn{width:100%;justify-content:flex-end}}
+
+.form label{min-width:0;max-width:100%}
+.form select{max-width:100%;text-overflow:ellipsis}
+.rolagem{max-width:100%}
