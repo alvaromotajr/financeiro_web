@@ -423,10 +423,42 @@
     return o;
   }
 
+  // ---- Importar só o relatório do dia (sem duplicar) e ler texto colado / .txt / .csv
+  const chaveTitulo = (t) => [t.empresa_cod, t.vencimento, round2(t.valor).toFixed(2), norm(t.fornecedor)].join('|');
+  function mesclaPagar(existentes, linhas) {      // existentes: títulos a pagar já gravados (com id); linhas: lidas do relatório
+    const mapa = {};
+    existentes.forEach((t) => { (mapa[chaveTitulo(t)] = mapa[chaveTitulo(t)] || []).push(t); });
+    const novos = [], baixar = [];
+    let iguais = 0;
+    linhas.forEach((l) => {
+      const b = mapa[chaveTitulo(l)];
+      if (b && b.length) {
+        const ex = b.shift();
+        if (l.baixa && !ex.baixa) baixar.push({ id: ex.id, baixa: l.baixa }); else iguais++;
+      } else novos.push(l);
+    });
+    return { novos, baixar, iguais };
+  }
+  function textoParaLinhas(txt) {
+    const linhas = String(txt || '').replace(/\r/g, '').split('\n').filter((l) => l.trim() !== '');
+    if (!linhas.length) throw new Error('O texto está vazio.');
+    const sep = linhas.some((l) => l.includes('\t')) ? '\t' : linhas.some((l) => l.includes(';')) ? ';' : ',';
+    return linhas.map((l) => l.split(sep).map((c) => c.trim().replace(/^"|"$/g, '')));
+  }
+  const CAB_PAGAR = ['Vencimento', 'Fornecedor', 'Valor R$', 'Código Empresa', 'Baixa', 'Nota Fiscal', 'UAN', 'Parcela', 'Descrição'];
+  function parseTexto(txt) {                      // aceita com ou sem a linha de títulos das colunas
+    const rows = textoParaLinhas(txt);
+    try { return parseRelatorio(rows); }
+    catch (e) {
+      const r = parseRelatorio([CAB_PAGAR, ...rows]);   // sem cabeçalho: usa a ordem do relatório de Títulos a Pagar
+      return r;
+    }
+  }
+
   root.Fin = {
     SEMANA, round2, addDias, diaSemana, hojeISO, fmtData, fmtDiaMes, diasEntre, brl, norm, parseNum, parseData,
     parseRelatorio, resumePagar, resumeReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, topClientes,
-    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre,
+    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre, chaveTitulo, mesclaPagar, parseTexto,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fin;
 })(typeof window !== 'undefined' ? window : globalThis);

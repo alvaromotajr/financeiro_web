@@ -126,3 +126,6 @@ td input.moeda{min-width:130px}
 .form label{min-width:0;max-width:100%}
 .form select{max-width:100%;text-overflow:ellipsis}
 .rolagem{max-width:100%}
+
+textarea{width:100%;border:1px solid #CBD3DD;border-radius:8px;padding:10px;font:inherit;max-width:100%}
+@media (max-width:820px){textarea{font-size:16px}}

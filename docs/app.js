@@ -1,7 +1,7 @@
 /* SISTEMA FINANCEIRO - telas. As regras de cálculo ficam em logic.js. */
 (function () {
   'use strict';
-  const VERSAO = 'v0.7.0';
+  const VERSAO = 'v0.8.0';
   const F = window.Fin;
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -10,6 +10,7 @@
 
   let db, auth, user = null, pagina = 'inicio', bootstrapping = false;
   let S = vazio();
+  let modoImport = 'periodo', bxSel = new Set(), bxData = '';   // modo da importação; boletos marcados para baixa; data da baixa
   let pendentes = [];                 // relatórios a pagar lidos, ainda não gravados
   let recPend = [];                   // relatórios a receber lidos, ainda não gravados (cada um com a empresa escolhida)
   let aplicPdfPend = [];              // extratos de aplicação (PDF) lidos, ainda não gravados
@@ -48,7 +49,7 @@
   async function lotes(ops) {            // ops: [{tipo:'set'|'del', ref, data}]
     for (let i = 0; i < ops.length; i += 400) {
       const b = db.batch();
-      ops.slice(i, i + 400).forEach((o) => (o.tipo === 'del' ? b.delete(o.ref) : b.set(o.ref, o.data)));
+      ops.slice(i, i + 400).forEach((o) => (o.tipo === 'del' ? b.delete(o.ref) : o.tipo === 'upd' ? b.update(o.ref, o.data) : b.set(o.ref, o.data)));
       await b.commit();
     }
   }
@@ -314,6 +315,11 @@
         + (p.rel.invalidas ? `<div class="alerta aviso"><b>AVISO</b><span>${esc(p.nome)}: ${p.rel.invalidas} linhas inválidas foram ignoradas.</span></div>` : '');
     }).join('');
     const podeGravar = pendentes.some((p) => !p.erro && p.rel.tipo === 'pagar' && p.resumo.some((r) => r.empresa));
+    const prevNovos = modoImport !== 'novos' ? '' : pendentes.filter((p) => !p.erro && p.rel.tipo === 'pagar').map((p) => p.resumo.filter((r) => r.empresa).map((r) => {
+      const m = F.mesclaPagar(S.titulos.filter((t) => ehPagar(t) && t.empresa_cod === r.codigo), p.rel.linhas.filter((l) => l.empresa_cod === r.codigo));
+      return `<div class="alerta info"><b>INFO</b><span>${esc(r.empresa)}: ${m.novos.length} novo(s) a acrescentar (${F.brl(F.round2(m.novos.filter((l) => !l.baixa).reduce((a, l) => a + l.valor, 0)))} em aberto), ${m.iguais} já existiam, ${m.baixar.length} baixa(s) a atualizar.</span></div>`;
+    }).join('')).join('');
+    if (!bxData) bxData = F.hojeISO();
 
     const nomes = S.empresas.map((e) => e.nome);
     const dias = F.cpPorDia(S, filtro.ini, filtro.fim);
@@ -335,8 +341,24 @@
         <label class="soltar" style="cursor:pointer"><b>Escolha os relatórios "Títulos a Pagar/Pagos" (Excel)</b>
           <span class="nota">Pode marcar todos de uma vez, um por empresa. O sistema reconhece a empresa pelo código.</span>
           <span class="btn pri" style="display:inline-flex;align-items:center;margin-top:8px">Escolher arquivos</span>
-          <input type="file" id="arq-pagar" accept=".xlsx,.xlsm" multiple></label>
-        ${prev}${podeGravar ? '<div class="acoes"><button class="btn pri" data-act="gravar-import">Gravar no sistema</button></div>' : ''}
+          <input type="file" id="arq-pagar" accept=".xlsx,.xlsm,.txt,.csv" multiple></label>
+        <p class="nota" style="margin:0">Ou cole o texto copiado do Teknisa (ou escolha um arquivo .txt / .csv):</p>
+        <textarea id="txt-pagar" rows="4" placeholder="Cole aqui as linhas do relatório (colunas separadas por tab ou ponto e vírgula)"></textarea>
+        <div class="acoes"><button class="btn" data-act="ler-texto">Ler texto colado</button>
+          <label class="btn" style="display:inline-flex;align-items:center;cursor:pointer">Arquivo .txt / .csv<input type="file" id="arq-txt" accept=".txt,.csv,text/plain,text/csv" style="display:none"></label></div>
+        ${prev}${prevNovos}
+        ${pendentes.length ? `<div class="form"><label>Como gravar<select id="modo-import"><option value="periodo" ${modoImport === 'periodo' ? 'selected' : ''}>Trocar o período do arquivo (relatório completo)</option><option value="novos" ${modoImport === 'novos' ? 'selected' : ''}>Só acrescentar os novos (relatório do dia)</option></select></label></div>` : ''}
+        ${podeGravar ? '<div class="acoes"><button class="btn pri" data-act="gravar-import">Gravar no sistema</button></div>' : ''}
+      </section>
+      <section class="card"><h2>Incluir boleto manualmente</h2>
+        <div class="form">
+          <label>Empresa<select id="m-emp">${S.empresas.map((e) => `<option value="${esc(e.codigo)}">${esc(e.nome)}</option>`).join('')}</select></label>
+          <label>Vencimento<input type="date" id="m-venc" value="${F.hojeISO()}"></label>
+          <label>Fornecedor<input id="m-forn" placeholder="Nome do fornecedor"></label>
+          <label>Valor<input id="m-valor" class="moeda" inputmode="decimal" placeholder="R$ 0,00"></label>
+          <label>Nota fiscal<input id="m-nf"></label>
+          <label>Descrição<input id="m-desc"></label></div>
+        <div class="acoes"><button class="btn pri" data-act="add-manual">Incluir boleto</button></div>
       </section>
       <section class="card"><h2>2. Totais por dia e empresa</h2>
         <div class="form"><label>De<input type="date" id="f-ini" value="${filtro.ini}"></label><label>Até<input type="date" id="f-fim" value="${filtro.fim}"></label></div>
@@ -348,7 +370,49 @@
       </section>
       ${dias.length ? `<section class="card"><h2>Títulos de um dia</h2>
         <div class="form"><label>Dia<select id="f-dia">${dias.map((d) => `<option value="${d.dia}" ${d.dia === diaSel ? 'selected' : ''}>${F.fmtData(d.dia)}</option>`).join('')}</select></label></div>
-        ${tabelaDetalhe(detalhe, 'pagar')}</section>` : ''}`;
+        ${tabelaBaixa(detalhe)}
+        ${blocoBaixados()}</section>` : ''}`;
+  }
+
+  function tabelaBaixa(itens) {
+    const nomeEmp = Object.fromEntries(S.empresas.map((e) => [e.codigo, e.nome]));
+    const total = F.round2(itens.reduce((s, t) => s + t.valor, 0));
+    if (!itens.length) return '<p class="nota">Nenhum título em aberto nesse dia.</p>';
+    return `<div class="rolagem"><table><thead><tr><th class="txt"><input type="checkbox" id="bx-todos" aria-label="Marcar todos" style="min-height:0;width:auto"></th><th class="txt">Empresa</th><th class="txt">Fornecedor</th><th>Valor</th><th class="txt">Nota fiscal</th><th class="txt">UAN</th><th class="txt">Descrição</th></tr></thead><tbody>
+      ${itens.map((t) => `<tr><td class="txt"><input type="checkbox" data-bx="${esc(t.id)}" ${bxSel.has(t.id) ? 'checked' : ''} aria-label="Marcar" style="min-height:0;width:auto"></td><td class="txt nw">${esc(nomeEmp[t.empresa_cod] || t.empresa_cod)}</td><td class="txt larga">${esc(t.fornecedor)}${t.origem === 'manual' ? ' <small>manual</small>' : ''}</td><td>${F.brl(t.valor)}</td><td class="txt nw">${esc(t.nf)}</td><td class="txt nw">${esc(t.uan)}</td><td class="txt">${esc(t.descricao)}</td></tr>`).join('')}
+      <tr class="total"><td></td><td class="txt" colspan="2">Total do dia</td><td>${F.brl(total)}</td><td colspan="3"></td></tr></tbody></table></div>
+      <div class="form"><label>Data do pagamento<input type="date" id="bx-data" value="${esc(bxData)}"></label></div>
+      <div class="acoes"><button class="btn pri" data-act="baixar-sel">Dar baixa nos marcados</button><button class="btn" data-act="baixar-dia">Dar baixa em todos do dia</button><button class="btn" data-act="del-sel" title="Apaga os títulos marcados (use para boleto lançado por engano)">Excluir marcados</button></div>`;
+  }
+  function blocoBaixados() {
+    const pagos = S.titulos.filter((t) => ehPagar(t) && t.baixa && t.vencimento === diaSel);
+    if (!pagos.length) return '';
+    return `<h2 style="margin-top:8px">Já baixados neste dia</h2><div class="rolagem"><table><thead><tr><th class="txt">Fornecedor</th><th>Valor</th><th class="txt">Pago em</th><th></th></tr></thead><tbody>
+      ${pagos.map((t) => `<tr><td class="txt larga">${esc(t.fornecedor)}</td><td>${F.brl(t.valor)}</td><td class="txt nw">${F.fmtData(t.baixa)}</td><td><button class="btn mini" data-act="desfazer-baixa" data-id="${esc(t.id)}">Desfazer</button></td></tr>`).join('')}</tbody></table></div>`;
+  }
+  async function baixar(ids) {
+    if (!ids.length) { toast('Marque pelo menos um boleto.', true); return; }
+    const data = ($('#bx-data') && $('#bx-data').value) || F.hojeISO();
+    bxData = data;
+    await lotes(ids.map((id) => ({ tipo: 'upd', ref: db.collection('titulos').doc(id), data: { baixa: data } })));
+    bxSel = new Set();
+    await carrega(); pg();
+    toast(`${ids.length} boleto(s) baixado(s).`);
+  }
+  async function incluirManual() {
+    const forn = $('#m-forn').value.trim(), venc = $('#m-venc').value, valor = Number(F.parseNum($('#m-valor').value));
+    if (!forn || !venc || !Number.isFinite(valor) || valor <= 0) { toast('Preencha fornecedor, vencimento e valor.', true); return; }
+    await db.collection('titulos').add({ tipo: 'pagar', origem: 'manual', empresa_cod: $('#m-emp').value, vencimento: venc, fornecedor: forn, valor: F.round2(valor), nf: $('#m-nf').value.trim(), uan: '', parcela: '', baixa: null, descricao: $('#m-desc').value.trim() });
+    await carrega(); diaSel = venc; pg();
+    toast('Boleto incluído.');
+  }
+  function lerTexto(txt, nome) {
+    try {
+      const rel = F.parseTexto(txt);
+      pendentes = [{ nome, rel, resumo: F.resumePagar(rel, S.empresas) }];
+      modoImport = 'novos';
+    } catch (e) { pendentes = [{ nome, erro: e.message || String(e) }]; }
+    pg();
   }
 
   function recalcContas() {
@@ -367,9 +431,13 @@
     const out = [];
     for (const f of files) {
       try {
-        const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
-        const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
-        const rel = F.parseRelatorio(rows);
+        let rows;
+        if (/\.(txt|csv)$/i.test(f.name)) rows = F.textoParaLinhas(await f.text());
+        else {
+          const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
+          rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
+        }
+        const rel = /\.(txt|csv)$/i.test(f.name) ? F.parseTexto(rows.map((r) => r.join('\t')).join('\n')) : F.parseRelatorio(rows);
         out.push({ nome: f.name, rel, resumo: rel.tipo === 'pagar' ? F.resumePagar(rel, S.empresas) : F.resumeReceber(rel) });
       } catch (e) { out.push({ nome: f.name, erro: e.message || String(e) }); }
     }
@@ -383,18 +451,26 @@
     const quando = F.agoraLocal();
     for (const p of pendentes) {
       if (p.erro || p.rel.tipo !== 'pagar') continue;
-      for (const r of p.resumo) {
+      for (let r of p.resumo) {
         if (!r.empresa) { ignorados += r.lidos; continue; }
-        const velhos = (await lista('titulos', (c) => c.where('vencimento', '>=', r.venc_min).where('vencimento', '<=', r.venc_max)))
-          .filter((t) => t.empresa_cod === r.codigo && ehPagar(t));
-        const ops = velhos.map((t) => ({ tipo: 'del', ref: db.collection('titulos').doc(t.id) }));
-        p.rel.linhas.filter((l) => l.empresa_cod === r.codigo).forEach((l) => ops.push({ tipo: 'set', ref: db.collection('titulos').doc(), data: { ...l, tipo: 'pagar' } }));
+        let ops;
+        if (modoImport === 'novos') {
+          const m = F.mesclaPagar((await lista('titulos')).filter((t) => t.empresa_cod === r.codigo && ehPagar(t)), p.rel.linhas.filter((l) => l.empresa_cod === r.codigo));
+          ops = m.novos.map((l) => ({ tipo: 'set', ref: db.collection('titulos').doc(), data: { ...l, tipo: 'pagar' } }));
+          m.baixar.forEach((b) => ops.push({ tipo: 'upd', ref: db.collection('titulos').doc(b.id), data: { baixa: b.baixa } }));
+          r = { ...r, lidos: m.novos.length, abertos: m.novos.filter((l) => !l.baixa).length, baixados: m.baixar.length + m.novos.filter((l) => l.baixa).length, total_aberto: F.round2(m.novos.filter((l) => !l.baixa).reduce((a, l) => a + l.valor, 0)) };
+        } else {
+          const velhos = (await lista('titulos', (c) => c.where('vencimento', '>=', r.venc_min).where('vencimento', '<=', r.venc_max)))
+            .filter((t) => t.empresa_cod === r.codigo && ehPagar(t));
+          ops = velhos.map((t) => ({ tipo: 'del', ref: db.collection('titulos').doc(t.id) }));
+          p.rel.linhas.filter((l) => l.empresa_cod === r.codigo).forEach((l) => ops.push({ tipo: 'set', ref: db.collection('titulos').doc(), data: { ...l, tipo: 'pagar' } }));
+        }
         ops.push({ tipo: 'set', ref: db.collection('imports').doc(), data: { tipo: 'pagar', lv: 1, quando, usuario: user.usuario, arquivo: p.nome, empresa_cod: r.codigo, lidos: r.lidos, abertos: r.abertos, baixados: r.baixados, total_aberto: r.total_aberto, venc_min: r.venc_min, venc_max: r.venc_max } });
         await lotes(ops);
         total += r.total_aberto;
       }
     }
-    pendentes = [];
+    pendentes = []; modoImport = 'periodo';
     await carrega();
     pg();
     toast(`Gravado. Total em aberto importado: ${F.brl(total)}.` + (ignorados ? ` ${ignorados} títulos de empresa não cadastrada ficaram de fora.` : ''));
@@ -950,6 +1026,12 @@
       'av-min': () => { const o = avLer(); o['min_' + el.dataset.id] = !o['min_' + el.dataset.id]; avGravar(o); pg(); },
       'av-mostrar': () => { const o = avLer(); Object.keys(o).forEach((k) => { if (k[0] === 'a' && typeof o[k] === 'number') delete o[k]; }); avMem = {}; try { localStorage.setItem(AV, JSON.stringify(o)); } catch (e) { /* ok */ } pg(); },
       'gravar-extrato': gravarExtrato,
+      'ler-texto': () => { const v = $('#txt-pagar').value; if (!v.trim()) { toast('Cole o texto primeiro.', true); return; } lerTexto(v, 'texto colado'); },
+      'baixar-sel': () => baixar([...bxSel]),
+      'baixar-dia': () => baixar(S.titulos.filter((t) => ehPagar(t) && !t.baixa && t.vencimento === diaSel).map((t) => t.id)),
+      'del-sel': async () => { if (!bxSel.size) { toast('Marque pelo menos um boleto.', true); return; } if (!confirm(`Excluir ${bxSel.size} título(s) do sistema? Isso não baixa, apaga.`)) return; await lotes([...bxSel].map((id) => ({ tipo: 'del', ref: db.collection('titulos').doc(id) }))); bxSel = new Set(); await carrega(); pg(); toast('Excluído.'); },
+      'desfazer-baixa': async () => { await db.collection('titulos').doc(el.dataset.id).update({ baixa: null }); await carrega(); pg(); toast('Baixa desfeita.'); },
+      'add-manual': incluirManual,
       'salvar-dre': salvarDre,
       'gravar-aplic-pdf': gravarAplicPdf,
       'add-aplic': () => { draftLimite = $('#ap-limite').value; draftAplic.push({ empresa: unidades()[0], num: '', data: '', investido: 0, atual: 0, cdi: '' }); pg(); },
@@ -1005,7 +1087,12 @@
   document.addEventListener('change', roda(async (ev) => {
     const t = ev.target;
     if (t.classList && t.classList.contains('moeda')) { const n = F.parseNum(t.value); t.value = n == null || !Number.isFinite(n) ? '' : F.brl(n); }
-    if (t.id === 'arq-pagar') { pendentes = await lerArquivos(Array.from(t.files)); pg(); }
+    if (t.id === 'arq-txt') { const f = t.files[0]; if (f) { try { lerTexto(await f.text(), f.name); } catch (e) { toast(String(e.message || e), true); } } }
+    else if (t.dataset.bx) { if (t.checked) bxSel.add(t.dataset.bx); else bxSel.delete(t.dataset.bx); }
+    else if (t.id === 'bx-todos') { document.querySelectorAll('input[data-bx]').forEach((c) => { c.checked = t.checked; if (t.checked) bxSel.add(c.dataset.bx); else bxSel.delete(c.dataset.bx); }); }
+    else if (t.id === 'modo-import') { modoImport = t.value; pg(); }
+    else if (t.id === 'bx-data') { bxData = t.value; }
+    else if (t.id === 'arq-pagar') { pendentes = await lerArquivos(Array.from(t.files)); pg(); }
     else if (t.id === 'arq-receber') {
       recPend = (await lerArquivos(Array.from(t.files))).map((p) => ({ ...p, emp: unidades()[0] }));
       pg();
