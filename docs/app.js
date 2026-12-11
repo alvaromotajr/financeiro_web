@@ -1,7 +1,7 @@
 /* SISTEMA FINANCEIRO - telas. As regras de cálculo ficam em logic.js. */
 (function () {
   'use strict';
-  const VERSAO = 'v0.8.0';
+  const VERSAO = 'v0.9.0';
   const F = window.Fin;
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -83,7 +83,7 @@
     S.entradas = entradas.sort((a, b) => (a.dia < b.dia ? -1 : 1));
     S.config = Object.fromEntries(config.map((c) => [c.id, c.valor]));
     S.imports = imports;
-    draftSaldos = draftEntradas = draftEmpresas = draftAplic = draftResg = draftLimite = null;
+    draftSaldos = draftEntradas = draftEmpresas = draftAplic = draftResg = draftLimite = null; draftCustos = null;
     draftAjustes = {};
   }
 
@@ -182,7 +182,7 @@
 
   // ---------------------------------------------------------------- estrutura
   const PAGINAS = [['inicio', 'Início'], ['contas', 'Contas a pagar'], ['receber', 'Contas a receber'],
-    ['saldos', 'Saldos e fluxo de caixa'], ['aplic', 'Aplicações'], ['fat', 'Faturamento e impostos'], ['dre', 'DRE'], ['diretor', 'Painel do diretor'], ['cadastros', 'Cadastros']];
+    ['saldos', 'Saldos e fluxo de caixa'], ['aplic', 'Aplicações'], ['fat', 'Faturamento e impostos'], ['dre', 'DRE'], ['custos', 'Custos mensais'], ['diretor', 'Painel do diretor'], ['cadastros', 'Cadastros']];
 
   function desenha() {
     const admin = user.perfil === 'admin';
@@ -198,7 +198,7 @@
   }
 
   function pg() {
-    const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, fat: pFat, dre: pDre, diretor: pDiretor, cadastros: pCadastros }[pagina];
+    const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, fat: pFat, dre: pDre, custos: pCustos, diretor: pDiretor, cadastros: pCadastros }[pagina];
     $('#pg').innerHTML = fn();
     if (pagina === 'contas') recalcContas();
   }
@@ -636,6 +636,7 @@
         <label>Mês<select id="dre-mes">${MESES.map((m, i) => `<option value="${i + 1}" ${i + 1 === dreM ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
         <label>Mês dos impostos<select id="fat-modo2"><option value="venc" ${fatModo === 'venc' ? 'selected' : ''}>Mês do vencimento</option><option value="comp" ${fatModo === 'comp' ? 'selected' : ''}>Competência (mês anterior ao vencimento)</option></select></label></div></section>
       <div id="dre-res">${dreTabela()}</div>
+      <p class="nota">Custos mensais do sistema em ${MESES[dreM - 1]}: <b>${F.brl(cuResumo(dreAno).total[dreM - 1])}</b> (gás, lixo, coifa e Ceasa). Use como referência no campo de custos.</p>
       <section class="linhas">${campos('DBSB', 'DBSB: valores do mês')}${campos('3AB', '3AB: valores do mês')}</section>
       <div class="acoes"><button class="btn pri" data-act="salvar-dre">Salvar valores do mês</button></div>
       <p class="nota">O que não vem do Teknisa você digita aqui, uma vez por mês. A folha de pagamento é o total do mês (como na aba FO).</p>`;
@@ -652,6 +653,154 @@
     draftDre = null;
     pg();
     toast('Valores do mês salvos.');
+  }
+
+  // ---------------------------------------------------------------- Custos mensais
+  let cuTab = 'ref', cuAno = new Date().getFullYear(), draftCustos = null;
+  const CU_ABAS = [['ref', 'Refeições e custos'], ['ea', 'Luz e água'], ['comb', 'Combustível'], ['man', 'Manutenção'], ['forn', 'Fornecedores']];
+  const CU_GRUPOS = [['gas', 'Gás (GS)'], ['lixo', 'Lixo (LX)'], ['ceasaBRG', 'Ceasa BRG (CS)'], ['ceasaORION', 'Ceasa ORION (CS)']];
+  function custosCfg() {
+    if (!draftCustos) {
+      const v = JSON.parse(JSON.stringify(S.config.custos || {}));
+      v.forn = { ...JSON.parse(JSON.stringify(F.FORN_PADRAO)), ...(v.forn || {}) };
+      ['ref', 'coifa'].forEach((k) => { v[k] = v[k] || {}; });
+      ['luz', 'agua', 'comb', 'manut'].forEach((k) => { v[k] = v[k] || []; });
+      v.par = v.par || { unid: { BRG: { dist: 45, pedagio: 0.8 }, ORION: { dist: 205, pedagio: 32.62 } }, mo: [{ nome: 'CONTRATADA/ROBERTO', salario: 3552 }] };
+      draftCustos = v;
+    }
+    return draftCustos;
+  }
+  const cuGet = (p) => p.split('.').reduce((o, k) => (o == null ? o : o[k]), custosCfg());
+  function cuSet(p, val) {
+    const ks = p.split('.'); let o = custosCfg();
+    ks.slice(0, -1).forEach((k, i) => { if (o[k] == null) o[k] = /^\d+$/.test(ks[i + 1]) && false ? [] : {}; o = o[k]; });
+    o[ks[ks.length - 1]] = val;
+  }
+  const cuNum = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? '' : String(v).replace('.', ','));
+  const cuIn = (p, k, extra) => {
+    const v = cuGet(p);
+    if (k === 't') return `<input data-cu="${p}" data-k="t" value="${esc(v || '')}" ${extra || ''}>`;
+    if (k === 'd') return `<input type="date" data-cu="${p}" data-k="t" value="${esc(v || '')}">`;
+    if (k === 'm') return `<input class="moeda" inputmode="decimal" data-cu="${p}" data-k="n" value="${v ? esc(F.brl(v)) : ''}">`;
+    return `<input class="mini" inputmode="decimal" data-cu="${p}" data-k="n" value="${esc(cuNum(v))}">`;
+  };
+  function cuResumo(ano) {
+    const c = custosCfg(), T = S.titulos;
+    const g = (k) => F.custoFornMes(T, c.forn[k], ano, fatModo);
+    const arr = (o) => Array.from({ length: 12 }, (_, i) => Number((o || {})[i + 1]) || 0);
+    const rb = arr(((c.ref[ano] || {}).BRG)), ro = arr(((c.ref[ano] || {}).ORION)), co = arr(c.coifa[ano]);
+    const rt = rb.map((x, i) => x + ro[i]);
+    const gas = g('gas'), lixo = g('lixo'), cb = g('ceasaBRG'), cor = g('ceasaORION');
+    const div = (a, b) => a.map((x, i) => F.porRefeicao(x, b[i]));
+    return { rb, ro, rt, co, gas, lixo, cb, cor, pGas: div(gas, rt), pLixo: div(lixo, rt), pCo: div(co, rt), pCb: div(cb, rb), pCor: div(cor, ro),
+      total: gas.map((x, i) => F.round2(x + lixo[i] + co[i] + cb[i] + cor[i])) };
+  }
+  function cuTabRef() {
+    const r = cuResumo(cuAno), c = custosCfg();
+    const inp = (rot, base, k) => `<tr><td class="txt nw">${rot}</td>${Array.from({ length: 12 }, (_, i) => `<td>${cuIn(`${base}.${i + 1}`, k)}</td>`).join('')}</tr>`;
+    const ln = (rot, v, cls) => `<tr class="${cls || ''}"><td class="txt nw">${rot}</td>${v.map((x) => `<td>${x ? F.brl(x) : '—'}</td>`).join('')}<td><b>${F.brl(soma12(v))}</b></td></tr>`;
+    const q = (rot, v) => `<tr><td class="txt nw">${rot}</td>${v.map((x) => `<td>${x || '—'}</td>`).join('')}<td><b>${soma12(v) || '—'}</b></td></tr>`;
+    c.ref[cuAno] = c.ref[cuAno] || { BRG: {}, ORION: {} };
+    return `<section class="card"><h2>Digite por mês (${cuAno})</h2>
+      <div class="rolagem"><table><thead><tr><th class="txt"></th>${MES3.map((m) => `<th>${m}</th>`).join('')}</tr></thead><tbody>
+        ${inp('Refeições BRG', `ref.${cuAno}.BRG`, 'n')}${inp('Refeições ORION', `ref.${cuAno}.ORION`, 'n')}${inp('Coifa (R$)', `coifa.${cuAno}`, 'm')}
+      </tbody></table></div>
+      <p class="nota">Refeições = almoço + jantar + ceia + H.E. do mês. Gás, lixo e Ceasa vêm sozinhos do contas a pagar.</p></section>
+      <section class="card" id="cu-res">${cuTabelaRes(r)}</section>`;
+  }
+  function cuTabelaRes(r) {
+    const ln = (rot, v, cls) => `<tr class="${cls || ''}"><td class="txt nw">${rot}</td>${v.map((x) => `<td>${x ? F.brl(x) : '—'}</td>`).join('')}<td><b>${F.brl(soma12(v))}</b></td></tr>`;
+    const q = (rot, v) => `<tr><td class="txt nw">${rot}</td>${v.map((x) => `<td>${x || '—'}</td>`).join('')}<td><b>${soma12(v) || '—'}</b></td></tr>`;
+    return `<h2>Custos do mês</h2><div class="rolagem"><table>${cabMes('')}<tbody>
+      ${q('Refeições (total)', r.rt)}${ln('Gás', r.gas)}${ln('Lixo', r.lixo)}${ln('Coifa', r.co)}${ln('Ceasa BRG', r.cb)}${ln('Ceasa ORION', r.cor)}${ln('TOTAL DOS CUSTOS', r.total, 'total')}
+      </tbody></table></div>
+      <h2 style="margin-top:14px">Custo por refeição</h2><div class="rolagem"><table>${cabMes('').replace('Acumulado', 'Média')}<tbody>
+      ${ln('Gás', r.pGas)}${ln('Lixo', r.pLixo)}${ln('Coifa', r.pCo)}${ln('Ceasa BRG', r.pCb)}${ln('Ceasa ORION', r.pCor)}
+      </tbody></table></div>
+      <p class="nota">Gás, lixo e coifa ÷ refeições totais. Ceasa BRG ÷ refeições BRG; Ceasa ORION ÷ refeições ORION. A coluna final soma os meses (não é média).</p>`;
+  }
+  function cuTabelaLin(l, rot, un, extraCab, extraCol) {
+    const c = custosCfg(), rows = c[l].map((x, i) => [x, i]).reverse();
+    return `<section class="card"><div class="cab"><h2>${rot}</h2><button class="btn" data-act="cu-add" data-l="${l}">+ Nova leitura</button></div>
+      <div class="rolagem"><table><thead><tr><th class="txt">Competência</th><th>Data leitura</th><th>Valor</th><th>${un}</th><th>Dias</th>${extraCab}<th>R$ por ${un}</th><th></th></tr></thead><tbody>
+      ${rows.map(([x, i]) => `<tr><td>${cuIn(`${l}.${i}.comp`, 't', 'class="mini" maxlength="8"')}</td><td>${cuIn(`${l}.${i}.data`, 'd')}</td><td>${cuIn(`${l}.${i}.valor`, 'm')}</td><td>${cuIn(`${l}.${i}.qtd`, 'n')}</td><td>${cuIn(`${l}.${i}.dias`, 'n')}</td>${extraCol(l, i)}<td><b data-calc="un|${l}|${i}"></b></td><td><button class="btn mini" data-act="cu-del" data-l="${l}" data-i="${i}">Excluir</button></td></tr>`).join('') || `<tr><td class="txt" colspan="9">Nenhuma leitura. Use "+ Nova leitura"${(c.luz.length + c.agua.length + c.comb.length) ? '' : ' ou carregue o histórico da planilha'}.</td></tr>`}
+      </tbody></table></div></section>`;
+  }
+  function cuTabEA() {
+    return `<p class="nota">Unidade: ESC. Luz e água da planilha, uma linha por conta.</p>
+      ${cuTabelaLin('luz', 'Luz (LZ): kWh', 'kWh', '<th>Bandeira</th>', (l, i) => `<td>${cuIn(`${l}.${i}.bandeira`, 't')}</td>`)}
+      ${cuTabelaLin('agua', 'Água (AG): m³', 'm³', '', () => '')}`;
+  }
+  function cuTabComb() {
+    const rows = custosCfg().comb.map((x, i) => [x, i]).reverse();
+    return `<section class="card"><div class="cab"><h2>Combustível Jumper (JP)</h2><button class="btn" data-act="cu-add" data-l="comb">+ Abastecimento</button></div>
+      <div class="rolagem"><table><thead><tr><th>Data</th><th>Litros</th><th>R$/litro</th><th>Total</th><th>Km do veículo</th><th>Km rodados</th><th>Km/l</th><th>R$/km</th><th></th></tr></thead><tbody>
+      ${rows.map(([x, i]) => `<tr><td>${cuIn(`comb.${i}.data`, 'd')}</td><td>${cuIn(`comb.${i}.litros`, 'n')}</td><td>${cuIn(`comb.${i}.preco`, 'm')}</td><td><b data-calc="ctot|${i}"></b></td><td>${cuIn(`comb.${i}.km`, 'n')}</td><td><b data-calc="cdif|${i}"></b></td><td><b data-calc="ckml|${i}"></b></td><td><b data-calc="crskm|${i}"></b></td><td><button class="btn mini" data-act="cu-del" data-l="comb" data-i="${i}">Excluir</button></td></tr>`).join('') || '<tr><td class="txt" colspan="9">Nenhum abastecimento.</td></tr>'}
+      </tbody></table></div><p class="nota">Km rodados = km atual − km do abastecimento anterior. Média de R$/km: <b data-calc="media"></b></p></section>`;
+  }
+  function cuTabMan() {
+    const c = custosCfg(), rows = c.manut.map((x, i) => [x, i]).reverse();
+    const sel = (p, ops) => `<select data-cu="${p}" data-k="t"><option value=""></option>${ops.map((o) => `<option ${cuGet(p) === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+    return `<section class="card"><h2>Parâmetros da manutenção</h2><div class="form">
+      ${['BRG', 'ORION'].map((u) => `<label>${u}: distância ida e volta (km)${cuIn(`par.unid.${u}.dist`, 'n')}</label><label>${u}: pedágio (R$)${cuIn(`par.unid.${u}.pedagio`, 'm')}</label>`).join('')}</div>
+      <h2 style="margin-top:14px">Mão de obra</h2><div class="rolagem"><table><thead><tr><th class="txt">Tipo</th><th>Salário</th><th>Dia (÷30)</th><th></th></tr></thead><tbody>
+      ${c.par.mo.map((m, i) => `<tr><td>${cuIn(`par.mo.${i}.nome`, 't')}</td><td>${cuIn(`par.mo.${i}.salario`, 'm')}</td><td><b data-calc="dia|${i}"></b></td><td><button class="btn mini" data-act="cu-del" data-l="mo" data-i="${i}">Excluir</button></td></tr>`).join('')}
+      </tbody></table></div><div class="acoes"><button class="btn" data-act="cu-add" data-l="mo">+ Tipo de mão de obra</button></div></section>
+      <section class="card"><div class="cab"><h2>Serviços de manutenção (MT)</h2><button class="btn" data-act="cu-add" data-l="manut">+ Serviço</button></div>
+      <div class="rolagem"><table><thead><tr><th>Data</th><th>Unidade</th><th>Motivo</th><th>Equipamento</th><th>Tipo MO</th><th>Dias</th><th>R$ manutenção</th><th>MO</th><th>Deslocamento</th><th>Total</th><th></th></tr></thead><tbody>
+      ${rows.map(([x, i]) => `<tr><td>${cuIn(`manut.${i}.data`, 'd')}</td><td>${sel(`manut.${i}.unidade`, ['BRG', 'ORION'])}</td><td>${cuIn(`manut.${i}.motivo`, 't')}</td><td>${cuIn(`manut.${i}.equip`, 't')}</td><td>${sel(`manut.${i}.tipoMO`, c.par.mo.map((m) => m.nome))}</td><td>${cuIn(`manut.${i}.dias`, 'n')}</td><td>${cuIn(`manut.${i}.valor`, 'm')}</td><td><b data-calc="mmo|${i}"></b></td><td><b data-calc="mdes|${i}"></b></td><td><b data-calc="mtot|${i}"></b></td><td><button class="btn mini" data-act="cu-del" data-l="manut" data-i="${i}">Excluir</button></td></tr>`).join('') || '<tr><td class="txt" colspan="11">Nenhum serviço (pronto para quando precisar).</td></tr>'}
+      </tbody></table></div><p class="nota">Deslocamento = distância × média de R$/km do combustível + pedágio. MO = salário ÷ 30 × dias.</p></section>`;
+  }
+  function cuTabForn() {
+    const c = custosCfg();
+    return CU_GRUPOS.map(([g, rot]) => `<section class="card"><h2>${rot}</h2>
+      ${(c.forn[g] || []).map((f, i) => `<div class="cab"><span>${esc(f)}</span><button class="btn mini" data-act="cu-del-forn" data-g="${g}" data-i="${i}">Remover</button></div>`).join('') || '<p class="nota">Nenhum fornecedor.</p>'}
+      <div class="form"><label>Adicionar fornecedor (parte do nome como está no Teknisa)<input id="cf-${g}"></label></div>
+      <div class="acoes"><button class="btn" data-act="cu-add-forn" data-g="${g}">Adicionar</button></div></section>`).join('') +
+      '<p class="nota">O sistema soma os títulos do contas a pagar cujo fornecedor contém o nome cadastrado. Se trocar de fornecedor, cadastre o novo aqui.</p>';
+  }
+  function cuCalc() {
+    const c = custosCfg(), comb = F.combustivel(c.comb), media = F.mediaRsKm(comb);
+    const ord = c.comb.filter((x) => x.data).slice().sort((a, b) => (a.data < b.data ? -1 : 1));
+    const byData = (i) => comb[ord.indexOf(c.comb[i])] || {};
+    document.querySelectorAll('[data-calc]').forEach((el) => {
+      const [t, a, b] = el.dataset.calc.split('|'); let v = '';
+      if (t === 'un') { const x = F.consumoLinha(c[a][Number(b)] || {}); v = x.unit ? F.brl(x.unit).replace('R$ ', 'R$ ') : '—'; }
+      else if (t === 'ctot' || t === 'cdif' || t === 'ckml' || t === 'crskm') {
+        const x = byData(Number(a)); const f = { ctot: x.total ? F.brl(x.total) : '—', cdif: x.dif || '—', ckml: x.kml || '—', crskm: x.rskm ? String(x.rskm).replace('.', ',') : '—' }; v = f[t];
+      } else if (t === 'media') v = media ? String(Math.round(media * 10000) / 10000).replace('.', ',') : '—';
+      else if (t === 'dia') v = F.brl(((Number((c.par.mo[Number(a)] || {}).salario) || 0) / 30));
+      else if (t === 'mmo' || t === 'mdes' || t === 'mtot') {
+        const m = F.manutencao(c.manut[Number(a)] || {}, c.par, media); v = F.brl({ mmo: m.mo, mdes: m.desl, mtot: m.total }[t]);
+      }
+      el.textContent = v;
+    });
+    const rs = $('#cu-res'); if (rs) rs.innerHTML = cuTabelaRes(cuResumo(cuAno));
+  }
+  function pCustos() {
+    const c = custosCfg(), vazio = !c.luz.length && !c.agua.length && !c.comb.length;
+    const corpo = { ref: cuTabRef, ea: cuTabEA, comb: cuTabComb, man: cuTabMan, forn: cuTabForn }[cuTab]();
+    setTimeout(cuCalc, 0);
+    return titulo('Custos mensais', 'Gás, lixo, coifa, Ceasa, luz, água, combustível e manutenção') + `
+      <section class="card"><div class="form">
+        <label>Ano<select id="cu-ano">${[0, 1, 2].map((k) => new Date().getFullYear() - k).map((a) => `<option ${a === cuAno ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
+        <label>Mês dos custos<select id="cu-modo"><option value="venc" ${fatModo === 'venc' ? 'selected' : ''}>Mês do vencimento</option><option value="comp" ${fatModo === 'comp' ? 'selected' : ''}>Competência (mês anterior ao vencimento)</option></select></label></div>
+        <div class="acoes">${CU_ABAS.map(([k, r]) => `<button class="btn ${k === cuTab ? 'pri' : ''}" data-act="cu-aba" data-k="${k}">${r}</button>`).join('')}</div>
+        ${vazio ? '<div class="acoes"><button class="btn" data-act="cu-seed">Carregar histórico da planilha (luz, água, combustível)</button></div>' : ''}</section>
+      ${corpo}
+      <div class="acoes"><button class="btn pri" data-act="salvar-custos">Salvar custos</button></div>`;
+  }
+  async function salvarCustos() {
+    const c = JSON.parse(JSON.stringify(custosCfg()));
+    ['luz', 'agua', 'comb'].forEach((k) => { c[k] = c[k].filter((x) => x.data).sort((a, b) => (a.data < b.data ? -1 : 1)); });
+    await db.collection('config').doc('custos').set({ valor: c });
+    await carrega(); draftCustos = null; pg(); toast('Custos salvos.');
+  }
+  async function cuSeed() {
+    const r = await fetch('seed_custos.json?v=' + VERSAO); if (!r.ok) throw new Error('Não achei o arquivo do histórico.');
+    const s = await r.json(), c = custosCfg();
+    c.luz = s.luz; c.agua = s.agua; c.comb = s.comb;
+    pg(); toast('Histórico carregado. Confira e clique em Salvar custos.');
   }
 
   // ---------------------------------------------------------------- Aplicações
@@ -1033,6 +1182,18 @@
       'desfazer-baixa': async () => { await db.collection('titulos').doc(el.dataset.id).update({ baixa: null }); await carrega(); pg(); toast('Baixa desfeita.'); },
       'add-manual': incluirManual,
       'salvar-dre': salvarDre,
+      'salvar-custos': salvarCustos,
+      'cu-seed': cuSeed,
+      'cu-aba': () => { cuTab = el.dataset.k; pg(); },
+      'cu-add': () => {
+        const c = custosCfg(), l = el.dataset.l, hoje = F.hojeISO();
+        if (l === 'mo') c.par.mo.push({ nome: 'NOVO', salario: 0 });
+        else c[l].push(l === 'manut' ? { data: hoje, unidade: 'BRG', dias: 1 } : { data: hoje });
+        pg();
+      },
+      'cu-del': () => { const c = custosCfg(), l = el.dataset.l, i = Number(el.dataset.i); if (!confirm('Excluir esta linha?')) return; (l === 'mo' ? c.par.mo : c[l]).splice(i, 1); pg(); },
+      'cu-add-forn': () => { const g = el.dataset.g, v = ($('#cf-' + g).value || '').trim(); if (!v) { toast('Digite o nome do fornecedor.', true); return; } custosCfg().forn[g].push(v); pg(); },
+      'cu-del-forn': () => { custosCfg().forn[el.dataset.g].splice(Number(el.dataset.i), 1); pg(); },
       'gravar-aplic-pdf': gravarAplicPdf,
       'add-aplic': () => { draftLimite = $('#ap-limite').value; draftAplic.push({ empresa: unidades()[0], num: '', data: '', investido: 0, atual: 0, cdi: '' }); pg(); },
       'del-aplic': () => { draftLimite = $('#ap-limite').value; draftAplic.splice(i, 1); pg(); },
@@ -1067,6 +1228,9 @@
       const v = F.parseNum(t.value);
       a[t.dataset.c] = Number.isFinite(v) && v > 0 ? v : 0;
       recalcContas();
+    } else if (t.dataset.cu) {
+      if (t.dataset.k === 'n') { const v = F.parseNum(t.value); cuSet(t.dataset.cu, Number.isFinite(v) && v != null ? v : 0); } else cuSet(t.dataset.cu, t.value);
+      cuCalc();
     } else if (t.dataset.dre) {
       const [e, k] = t.dataset.dre.split('|');
       draftDre[e][k] = F.parseNum(t.value) || 0;
@@ -1108,6 +1272,8 @@
       filtroRec = { ini: $('#fr-ini').value || filtroRec.ini, fim: $('#fr-fim').value || filtroRec.fim };
       pg();
     } else if (t.id === 'f-dia') { diaSel = t.value; pg(); }
+    else if (t.id === 'cu-ano') { cuAno = Number(t.value); pg(); }
+    else if (t.id === 'cu-modo') { fatModo = t.value; pg(); }
     else if (t.id === 'dre-ano') { dreAno = Number(t.value); draftDre = null; pg(); }
     else if (t.id === 'dre-mes') { dreM = Number(t.value); draftDre = null; pg(); }
     else if (t.id === 'fat-modo2') { fatModo = t.value; pg(); }

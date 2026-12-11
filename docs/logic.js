@@ -455,10 +455,60 @@
     }
   }
 
+  // ---------------------------------------------------------------- Custos mensais
+  const FORN_PADRAO = {
+    gas: ['SUPERGASBRAS ENERGIA'], lixo: ['COLETA INDUSTRIAL FIMAVAN'],
+    ceasaBRG: ['MERCADINHO IRIS', 'PRO ATIVA ALIMENTOS', 'P.R. NETTO IND. COM DE ALIMENTOS'],
+    ceasaORION: ['J. F. A. DA SILVA DISTRIBUIDORA', 'H D DE SOUZA COSTA DISTRIBUIDORA'],
+  };
+  function normForn(s) { return norm(s).replace(/[^a-z0-9]+/g, ' ').trim(); }
+  function casaForn(nome, lista) {
+    const n = ' ' + normForn(nome) + ' ';
+    return (lista || []).some((f) => { const k = normForn(f); return k && n.indexOf(' ' + k + ' ') >= 0 || (k && n.indexOf(k) >= 0); });
+  }
+  /** soma por mês (12 posições) dos títulos a pagar cujo fornecedor casa com a lista */
+  function custoFornMes(titulos, lista, ano, modo) {
+    const r = Array(12).fill(0);
+    (titulos || []).forEach((t) => {
+      if (!t.vencimento || !casaForn(t.fornecedor, lista)) return;
+      let a = Number(t.vencimento.slice(0, 4)), m = Number(t.vencimento.slice(5, 7));
+      if (modo === 'comp') { m -= 1; if (m < 1) { m = 12; a -= 1; } }
+      if (a === ano) r[m - 1] += Number(t.valor) || 0;
+    });
+    return r.map(round2);
+  }
+  function porRefeicao(custo, refeicoes) { return refeicoes > 0 ? round2(custo / refeicoes) : 0; }
+  function consumoLinha(l) {   // luz e água: valor por kWh / m³
+    const q = Number(l.qtd) || 0, v = Number(l.valor) || 0;
+    return { ...l, unit: q > 0 ? Math.round((v / q) * 10000) / 10000 : 0, porDia: Number(l.dias) > 0 ? round2(v / Number(l.dias)) : 0 };
+  }
+  function combustivel(rows) {
+    const o = (rows || []).filter((r) => r.data).slice().sort((a, b) => (a.data < b.data ? -1 : 1));
+    return o.map((r, i) => {
+      const lit = Number(r.litros) || 0, pr = Number(r.preco) || 0, km = Number(r.km) || 0;
+      const dif = i > 0 && km > 0 && Number(o[i - 1].km) > 0 ? km - Number(o[i - 1].km) : 0;
+      const total = round2(lit * pr);
+      return { ...r, total, dif, kml: dif > 0 && lit > 0 ? Math.round((dif / lit) * 100) / 100 : 0, rskm: dif > 0 ? Math.round((total / dif) * 10000) / 10000 : 0 };
+    });
+  }
+  function mediaRsKm(calc) {
+    const v = (calc || []).map((x) => x.rskm).filter((x) => x > 0);
+    return v.length ? v.reduce((s, x) => s + x, 0) / v.length : 0;
+  }
+  function manutencao(r, par, media) {
+    const p = (par.unid || {})[r.unidade] || { dist: 0, pedagio: 0 };
+    const mo = (par.mo || []).find((x) => x.nome === r.tipoMO);
+    const dias = Number(r.dias) || 0;
+    const moV = mo ? round2((Number(mo.salario) || 0) / 30 * dias) : 0;
+    const desl = p.dist > 0 ? round2(Number(p.dist) * media + Number(p.pedagio || 0)) : 0;
+    const man = Number(r.valor) || 0;
+    return { mo: moV, desl, man, total: round2(moV + man + desl) };
+  }
+
   root.Fin = {
     SEMANA, round2, addDias, diaSemana, hojeISO, fmtData, fmtDiaMes, diasEntre, brl, norm, parseNum, parseData,
     parseRelatorio, resumePagar, resumeReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, topClientes,
-    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre, chaveTitulo, mesclaPagar, parseTexto,
+    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre, chaveTitulo, mesclaPagar, parseTexto, FORN_PADRAO, normForn, casaForn, custoFornMes, porRefeicao, consumoLinha, combustivel, mediaRsKm, manutencao,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fin;
 })(typeof window !== 'undefined' ? window : globalThis);
