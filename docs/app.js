@@ -1,7 +1,7 @@
 /* SISTEMA FINANCEIRO - telas. As regras de cálculo ficam em logic.js. */
 (function () {
   'use strict';
-  const VERSAO = 'v0.9.0';
+  const VERSAO = 'v1.0.0';
   const F = window.Fin;
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -83,7 +83,7 @@
     S.entradas = entradas.sort((a, b) => (a.dia < b.dia ? -1 : 1));
     S.config = Object.fromEntries(config.map((c) => [c.id, c.valor]));
     S.imports = imports;
-    draftSaldos = draftEntradas = draftEmpresas = draftAplic = draftResg = draftLimite = null; draftCustos = null;
+    draftSaldos = draftEntradas = draftEmpresas = draftAplic = draftResg = draftLimite = null; draftCustos = null; draftEmp = null; draftTar = null;
     draftAjustes = {};
   }
 
@@ -182,7 +182,7 @@
 
   // ---------------------------------------------------------------- estrutura
   const PAGINAS = [['inicio', 'Início'], ['contas', 'Contas a pagar'], ['receber', 'Contas a receber'],
-    ['saldos', 'Saldos e fluxo de caixa'], ['aplic', 'Aplicações'], ['fat', 'Faturamento e impostos'], ['dre', 'DRE'], ['custos', 'Custos mensais'], ['diretor', 'Painel do diretor'], ['cadastros', 'Cadastros']];
+    ['saldos', 'Saldos e fluxo de caixa'], ['aplic', 'Aplicações'], ['fat', 'Faturamento e impostos'], ['dre', 'DRE'], ['custos', 'Custos mensais'], ['emp', 'Empréstimos'], ['tar', 'Tarifas bancárias'], ['diretor', 'Painel do diretor'], ['cadastros', 'Cadastros']];
 
   function desenha() {
     const admin = user.perfil === 'admin';
@@ -198,7 +198,7 @@
   }
 
   function pg() {
-    const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, fat: pFat, dre: pDre, custos: pCustos, diretor: pDiretor, cadastros: pCadastros }[pagina];
+    const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, fat: pFat, dre: pDre, custos: pCustos, emp: pEmprestimos, tar: pTarifas, diretor: pDiretor, cadastros: pCadastros }[pagina];
     $('#pg').innerHTML = fn();
     if (pagina === 'contas') recalcContas();
   }
@@ -590,6 +590,7 @@
         </tbody></table></div>
         <p class="nota">Faturamento = títulos a receber do Teknisa, no mês do vencimento. Na tela Contas a receber, escolha a empresa (CNPJ) de cada arquivo.</p></section>
       ${blocos}
+      ${fatExtras(fat, un, zero)}
       <section class="card"><p class="nota">No Teknisa, 3AB matriz e filial saem juntas (código 02), por isso os impostos e encargos da 3AB aparecem somados. O faturamento já é separado por CNPJ.</p></section>`;
   }
 
@@ -601,15 +602,27 @@
     const g = (e) => ((dreSalvo()[ano] || {})[e] || {})[m] || {};
     return { DBSB: { ...g('DBSB') }, '3AB': { ...g('3AB') } };
   }
+  const dreAuto = () => ({ custos: 'off', financ: false, ...(S.config.dreauto || {}) });
   function dreCalc(ano, m, ent) {
     const fat = F.faturamentoAno(S, ano, unidadeDe), imp = F.impostosAno(S, ano, fatModo);
     const codD = empDaUnidade(unidades()[0]), outro = S.empresas.find((e) => e.codigo !== codD);
     const rec = (ehD) => unidades().filter((u) => (empDaUnidade(u) === codD) === ehD).reduce((s, u) => s + (((fat[u] || [])[m - 1]) || 0), 0);
     const iD = imp[codD] || { cats: {}, tributos: [], encargos: [] };
     const i3 = (outro && imp[outro.codigo]) || { cats: {}, tributos: [], encargos: [] };
-    const impD = ['PIS', 'COFINS', 'ICMS', 'ISS'].reduce((s, c) => s + (((iD.cats[c] || [])[m - 1]) || 0), 0);   // IRPJ/CSLL entram como provisão
-    const dbsb = F.dreMes({ ...ent.DBSB, receita: rec(true), impostos: impD, encargos: (iD.encargos || [])[m - 1] || 0, presumido: true });
-    const tres = F.dreMes({ ...ent['3AB'], receita: rec(false), impostos: (i3.tributos || [])[m - 1] || 0, encargos: (i3.encargos || [])[m - 1] || 0, presumido: false });
+    let impD = ['PIS', 'COFINS', 'ICMS', 'ISS'].reduce((s, c) => s + (((iD.cats[c] || [])[m - 1]) || 0), 0);   // IRPJ/CSLL entram como provisão
+    let encD = (iD.encargos || [])[m - 1] || 0, imp3 = (i3.tributos || [])[m - 1] || 0, enc3 = (i3.encargos || [])[m - 1] || 0;
+    let recD = rec(true), rec3 = rec(false);
+    const h = ((S.config.hist || {})[ano]) || {};     // histórico da planilha nos meses sem contas a receber importado
+    if (!recD && h.DBSB && h.DBSB.fat[m - 1]) { recD = h.DBSB.fat[m - 1]; impD = h.DBSB.imp[m - 1] || 0; encD = h.DBSB.enc[m - 1] || 0; }
+    if (!rec3 && h['3AB'] && h['3AB'].fat[m - 1]) { rec3 = h['3AB'].fat[m - 1]; imp3 = h['3AB'].imp[m - 1] || 0; enc3 = h['3AB'].enc[m - 1] || 0; }
+    const au = dreAuto(), e = { DBSB: { ...ent.DBSB }, '3AB': { ...ent['3AB'] } };
+    if (au.custos === 'DBSB' || au.custos === '3AB') { const t = cuResumo(ano).total[m - 1]; if (!e[au.custos].custos) e[au.custos].custos = t; }
+    if (au.financ) {
+      const ta = F.tarifasAno(S.config.tarifas, ano, grupoDeConta), je = F.jurosEmpMes((S.config.emprestimos || {}).itens, ano);
+      ['DBSB', '3AB'].forEach((g) => { if (!e[g].financ) e[g].financ = F.round2(ta[g][m - 1] + je[g][m - 1]); });
+    }
+    const dbsb = F.dreMes({ ...e.DBSB, receita: recD, impostos: impD, encargos: encD, presumido: true });
+    const tres = F.dreMes({ ...e['3AB'], receita: rec3, impostos: imp3, encargos: enc3, presumido: false });
     return { dbsb, tres, grupo: F.somaDre(dbsb, tres) };
   }
   const DRE_LIN = [['receita', 'RECEITA BRUTA'], ['impostos', '(-) IMPOSTOS'], ['rl', 'RECEITA LÍQUIDA', 1], ['custos', '(-) CUSTOS (ALIMENTOS, INSUMOS)'], ['salarios', '(-) SALÁRIOS E ENCARGOS'], ['lb', 'LUCRO BRUTO', 1], ['despesas', '(-) DESPESAS (ADM, COMERCIAIS)'], ['lo', 'LUCRO OPERACIONAL', 1], ['invest', 'RESULTADO DE INVESTIMENTOS'], ['financ', '(-) CUSTO FINANCEIRO'], ['lair', 'LUCRO ANTES DO IR', 1], ['irpj', '(-) PROVISÃO IRPJ'], ['csll', '(-) PROVISÃO CSLL'], ['resultado', 'RESULTADO DA COMPETÊNCIA', 1]];
@@ -635,6 +648,11 @@
         <label>Ano<select id="dre-ano">${[0, 1, 2].map((k) => new Date().getFullYear() - k).map((a) => `<option ${a === dreAno ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
         <label>Mês<select id="dre-mes">${MESES.map((m, i) => `<option value="${i + 1}" ${i + 1 === dreM ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
         <label>Mês dos impostos<select id="fat-modo2"><option value="venc" ${fatModo === 'venc' ? 'selected' : ''}>Mês do vencimento</option><option value="comp" ${fatModo === 'comp' ? 'selected' : ''}>Competência (mês anterior ao vencimento)</option></select></label></div></section>
+      <section class="card"><div class="form">
+        <label>Custos do sistema (Custos mensais) entram em<select id="dre-auto-custos">${[['off', 'Não usar'], ['DBSB', 'DBSB'], ['3AB', '3AB']].map(([v, r]) => `<option value="${v}" ${dreAuto().custos === v ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
+        <label><span>Custo financeiro automático (tarifas + juros do empréstimo)</span><input type="checkbox" id="dre-auto-fin" ${dreAuto().financ ? 'checked' : ''}></label></div>
+        <p class="nota">Só vale nos campos que você deixar em branco no mês. O que você digitar manda.</p>
+        <div class="acoes"><button class="btn" data-act="excel-dre">Baixar Excel da DRE</button></div></section>
       <div id="dre-res">${dreTabela()}</div>
       <p class="nota">Custos mensais do sistema em ${MESES[dreM - 1]}: <b>${F.brl(cuResumo(dreAno).total[dreM - 1])}</b> (gás, lixo, coifa e Ceasa). Use como referência no campo de custos.</p>
       <section class="linhas">${campos('DBSB', 'DBSB: valores do mês')}${campos('3AB', '3AB: valores do mês')}</section>
@@ -801,6 +819,127 @@
     const s = await r.json(), c = custosCfg();
     c.luz = s.luz; c.agua = s.agua; c.comb = s.comb;
     pg(); toast('Histórico carregado. Confira e clique em Salvar custos.');
+  }
+
+  // ---------------------------------------------------------------- Empréstimos
+  let draftEmp = null;
+  const empItens = () => (draftEmp || (S.config.emprestimos || {}).itens || []);
+  function empCfg() { if (!draftEmp) draftEmp = JSON.parse(JSON.stringify((S.config.emprestimos || {}).itens || [])); return draftEmp; }
+  const EMP_PLANILHA = { nome: 'Empréstimo Sicoob (contrato 12/11/2026)', empresa: 'DBSB', valor: 70000, taxa: 3.5, parcelas: 2, data: '2026-11-12', iof: 534.58, tac: 350, seguro: 725.34 };
+  function empTabela(e) {
+    const r = F.emprestimo(e);
+    if (!r.parcelas.length) return '<p class="nota">Preencha valor, taxa, parcelas e data do contrato.</p>';
+    return `<div class="kpis">${kpi('Valor da parcela', F.brl(r.valorParcela))}${kpi('Total de juros', F.brl(r.totalJuros))}${kpi('Total pago', F.brl(r.totalPago))}${kpi('Valor líquido recebido', F.brl(r.liquido), 'valor − IOF − TAC − seguro')}</div>
+      <div class="rolagem"><table><thead><tr><th class="txt">Parcela</th><th class="txt">Vencimento</th><th>Dias</th><th>Saldo inicial</th><th>Juros</th><th>Amortização</th><th>Valor da parcela</th><th>Saldo final</th></tr></thead><tbody>
+      ${r.parcelas.map((p) => `<tr><td class="txt">${p.n}</td><td class="txt">${F.fmtData(p.venc)}</td><td>${p.dias}</td><td>${F.brl(p.saldoIni)}</td><td>${F.brl(p.juros)}</td><td>${F.brl(p.amort)}</td><td>${F.brl(p.parcela)}</td><td>${F.brl(p.saldoFin)}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+  function pEmprestimos() {
+    const l = empCfg();
+    const inp = (i, c, k) => { const v = l[i][c]; return k === 'm' ? `<input class="moeda" inputmode="decimal" data-em="${i}|${c}" data-k="n" value="${v ? esc(F.brl(v)) : ''}">` : k === 'd' ? `<input type="date" data-em="${i}|${c}" value="${esc(v || '')}">` : k === 'n' ? `<input inputmode="decimal" data-em="${i}|${c}" data-k="n" value="${esc(cuNum(v))}">` : `<input data-em="${i}|${c}" value="${esc(v || '')}">`; };
+    return titulo('Empréstimos', 'Tabela Price, igual à aba AR da planilha') + `
+      <div class="acoes"><button class="btn" data-act="emp-add">+ Novo empréstimo</button>${l.length ? '' : '<button class="btn" data-act="emp-planilha">Cadastrar o da planilha</button>'}<button class="btn pri" data-act="salvar-emp">Salvar empréstimos</button></div>
+      ${l.map((e, i) => `<section class="card"><div class="cab"><h2>${esc(e.nome || 'Empréstimo ' + (i + 1))}</h2><button class="btn mini" data-act="emp-del" data-i="${i}">Excluir</button></div>
+        <div class="form"><label>Nome${inp(i, 'nome', 't')}</label>
+        <label>Empresa<select data-em="${i}|empresa"><option ${e.empresa === 'DBSB' ? 'selected' : ''}>DBSB</option><option ${e.empresa === '3AB' ? 'selected' : ''}>3AB</option></select></label>
+        <label>Valor contratado${inp(i, 'valor', 'm')}</label><label>Taxa ao mês (%)${inp(i, 'taxa', 'n')}</label><label>Nº de parcelas${inp(i, 'parcelas', 'n')}</label>
+        <label>Data do contrato${inp(i, 'data', 'd')}</label><label>IOF (R$)${inp(i, 'iof', 'm')}</label><label>TAC (R$)${inp(i, 'tac', 'm')}</label><label>Seguro (R$)${inp(i, 'seguro', 'm')}</label></div>
+        <div id="em-res-${i}">${empTabela(e)}</div></section>`).join('') || '<section class="card"><p class="nota">Nenhum empréstimo cadastrado.</p></section>'}
+      <p class="nota">Vencimento = mesmo dia do mês seguinte (se cair em fim de semana, vai para segunda). Juros por dias corridos: (1 + taxa)^(dias÷30) − 1. A planilha antiga calculava o valor líquido subtraindo percentuais (dava R$ 69.999,98); aqui o líquido é valor − IOF − TAC − seguro. Os juros do mês podem entrar no custo financeiro da DRE.</p>`;
+  }
+  async function salvarEmp() { await db.collection('config').doc('emprestimos').set({ valor: { itens: empCfg() } }); await carrega(); draftEmp = null; pg(); toast('Empréstimos salvos.'); }
+
+  // ---------------------------------------------------------------- Tarifas bancárias
+  let tarAno = new Date().getFullYear(), draftTar = null;
+  const tarCfg = () => draftTar || (draftTar = JSON.parse(JSON.stringify(S.config.tarifas || {})));
+  const grupoDeConta = (c) => (/^dbsb/i.test(String(c).trim()) ? 'DBSB' : '3AB');
+  const tarContas = () => [...new Set(S.saldos.map((s) => s.banco).concat(Object.keys(tarCfg()[tarAno] || {})))].filter(Boolean);
+  const tarVal = (c, t, m) => (((tarCfg()[tarAno] || {})[c] || {})[t] || {})[m];
+  function tarSet(c, t, m, v) { const d = tarCfg(); d[tarAno] = d[tarAno] || {}; d[tarAno][c] = d[tarAno][c] || {}; d[tarAno][c][t] = d[tarAno][c][t] || {}; d[tarAno][c][t][m] = v; }
+  function tarSubtotal(c, m) { return F.round2(Object.values((tarCfg()[tarAno] || {})[c] || {}).reduce((s, ms) => s + (Number((ms || {})[m]) || 0), 0)); }
+  function tarCalc() {
+    document.querySelectorAll('[data-ts]').forEach((el) => { const [c, m] = el.dataset.ts.split('|'); const v = m === 'ac' ? MES3.reduce((s, _, i) => s + tarSubtotal(c, i + 1), 0) : tarSubtotal(c, Number(m)); el.textContent = v ? F.brl(F.round2(v)) : '—'; });
+    const g = F.tarifasAno(tarCfg(), tarAno, grupoDeConta);
+    const t = $('#tar-tot'); if (t) t.innerHTML = `<tr><td class="txt nw">DBSB</td>${g.DBSB.map((x) => `<td>${x ? F.brl(x) : '—'}</td>`).join('')}<td><b>${F.brl(soma12(g.DBSB))}</b></td></tr><tr><td class="txt nw">3AB (M e F)</td>${g['3AB'].map((x) => `<td>${x ? F.brl(x) : '—'}</td>`).join('')}<td><b>${F.brl(soma12(g['3AB']))}</b></td></tr><tr class="total"><td class="txt nw">TOTAL</td>${g.DBSB.map((x, i) => `<td>${F.brl(F.round2(x + g['3AB'][i]))}</td>`).join('')}<td><b>${F.brl(F.round2(soma12(g.DBSB) + soma12(g['3AB'])))}</b></td></tr>`;
+  }
+  function pTarifas() {
+    const contas = tarContas();
+    const nomes = (c) => [...new Set(F.TARIFAS.concat(Object.keys(((tarCfg()[tarAno] || {})[c]) || {})))];
+    setTimeout(tarCalc, 0);
+    return titulo('Tarifas bancárias', 'Por conta e por mês, igual à planilha de tarifas') + `
+      <section class="card"><div class="form"><label>Ano<select id="tar-ano">${[0, 1, 2].map((k) => new Date().getFullYear() - k).map((a) => `<option ${a === tarAno ? 'selected' : ''}>${a}</option>`).join('')}</select></label></div>
+        <p class="nota">Dica: ao importar o extrato do Sicoob (tela Saldos), as tarifas do mês entram aqui sozinhas. Você também pode digitar.</p></section>
+      <section class="card"><h2>Total por empresa</h2><div class="rolagem"><table>${cabMes('')}<tbody id="tar-tot"></tbody></table></div></section>
+      ${contas.map((c) => `<section class="card"><h2>${esc(c)}</h2><div class="rolagem"><table>${cabMes('Tarifa')}<tbody>
+        ${nomes(c).map((t) => `<tr><td class="txt nw">${esc(t)}</td>${MES3.map((_, i) => `<td><input class="mini" inputmode="decimal" data-tc="${esc(c)}|${esc(t)}|${i + 1}" value="${tarVal(c, t, i + 1) ? esc(cuNum(tarVal(c, t, i + 1))) : ''}"></td>`).join('')}<td></td></tr>`).join('')}
+        <tr class="total"><td class="txt nw">SUBTOTAL</td>${MES3.map((_, i) => `<td data-ts="${esc(c)}|${i + 1}"></td>`).join('')}<td data-ts="${esc(c)}|ac"></td></tr></tbody></table></div>
+        <div class="form"><label>Nova tarifa nesta conta<input id="tn-${esc(c)}" placeholder="Nome da tarifa"></label></div><div class="acoes"><button class="btn" data-act="tar-add" data-c="${esc(c)}">Adicionar tarifa</button></div></section>`).join('')}
+      <div class="acoes"><button class="btn pri" data-act="salvar-tar">Salvar tarifas</button></div>`;
+  }
+  async function salvarTar() { await db.collection('config').doc('tarifas').set({ valor: tarCfg() }); await carrega(); draftTar = null; pg(); toast('Tarifas salvas.'); }
+  async function gravaTarifasExtrato(conta, tarifas) {   // sobrescreve as células dos meses lidos (não duplica se importar de novo)
+    if (!tarifas || !tarifas.length) return 0;
+    const todo = JSON.parse(JSON.stringify(S.config.tarifas || {})), soma = {};
+    tarifas.forEach((t) => { const k = t.data.slice(0, 4) + '|' + t.nome + '|' + Number(t.data.slice(5, 7)); soma[k] = F.round2((soma[k] || 0) + t.valor); });
+    Object.entries(soma).forEach(([k, v]) => { const [a, t, m] = k.split('|'); todo[a] = todo[a] || {}; todo[a][conta] = todo[a][conta] || {}; todo[a][conta][t] = todo[a][conta][t] || {}; todo[a][conta][t][m] = v; });
+    await db.collection('config').doc('tarifas').set({ valor: todo });
+    return Object.keys(soma).length;
+  }
+
+  // ---------------------------------------------------------------- Faturamento: lanchonete e histórico
+  const lanNomes = () => ((S.config.lanchonete || {}).clientes || []);
+  function fatExtras(fat, un, zero) {
+    const lan = F.lanchoneteAno(S, fatAno, lanNomes(), unidadeDe), us = Object.keys(lan);
+    const h = (S.config.hist || {})[fatAno];
+    const tab = (rot, v) => linhaMes(rot, v || zero);
+    return `<section class="card"><h2>Lanchonete (separar da receita da 3AB)</h2>
+      ${lanNomes().map((n, i) => `<div class="cab"><span>${esc(n)}</span><button class="btn mini" data-act="lan-del" data-i="${i}">Remover</button></div>`).join('') || '<p class="nota">Nenhum cliente cadastrado. Cadastre o nome (ou parte do nome) como aparece no contas a receber do Teknisa.</p>'}
+      <div class="form"><label>Cliente da lanchonete<input id="lan-nome" placeholder="Parte do nome do cliente"></label></div>
+      <div class="acoes"><button class="btn" data-act="lan-add">Adicionar</button></div>
+      ${us.length ? `<div class="rolagem"><table>${cabMes('Unidade')}<tbody>${us.map((u) => tab('Lanchonete ' + u, lan[u]) + tab(u + ' sem lanchonete', MES3.map((_, i) => F.round2(((fat[u] || zero)[i] || 0) - lan[u][i])))).join('')}</tbody></table></div>` : ''}</section>
+      <section class="card"><h2>Histórico da planilha (${fatAno})</h2>
+      ${h ? `<div class="rolagem"><table>${cabMes('Grupo')}<tbody>${['DBSB', '3AB'].map((g) => tab(g + ' faturamento', (h[g] || {}).fat) + tab(g + ' impostos', (h[g] || {}).imp) + tab(g + ' encargos', (h[g] || {}).enc)).join('')}</tbody></table></div>
+      <p class="nota">Usado na DRE nos meses em que não há contas a receber importado do Teknisa.</p>` : '<p class="nota">Sem histórico carregado.</p>'}
+      <div class="acoes"><button class="btn" data-act="hist-seed">Carregar histórico da planilha (jan a nov/2026)</button><button class="btn" data-act="excel-fat">Baixar Excel do faturamento</button></div></section>`;
+  }
+  async function histSeed() {
+    const r = await fetch('seed_hist.json?v=' + VERSAO); if (!r.ok) throw new Error('Não achei o arquivo do histórico.');
+    const s = await r.json(), todo = { ...(S.config.hist || {}) };
+    todo[s.ano] = { DBSB: s.DBSB, '3AB': s['3AB'] };
+    await db.collection('config').doc('hist').set({ valor: todo }); await carrega(); pg(); toast('Histórico carregado.');
+  }
+  async function salvaLista(doc, valor) { await db.collection('config').doc(doc).set({ valor }); await carrega(); pg(); }
+
+  // ---------------------------------------------------------------- Exportar para Excel (faturamento, DRE) e e-mail do painel
+  async function exportaAbas(arquivo, abas) {
+    const wb = new ExcelJS.Workbook();
+    abas.forEach(([nome, cab, linhas]) => { const ws = wb.addWorksheet(nome); ws.addRow(cab); linhas.forEach((l) => ws.addRow(l)); if (ws.columns && ws.getRow) { try { ws.getRow(1).font = { bold: true }; ws.columns.forEach((c) => { c.width = 18; }); } catch (e) { /* formatação opcional */ } } });
+    baixa(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), arquivo);
+  }
+  async function excelFat() {
+    const fat = F.faturamentoAno(S, fatAno, unidadeDe), imp = F.impostosAno(S, fatAno, fatModo), zero = Array(12).fill(0);
+    const ab = [['Faturamento', ['Empresa', ...MES3, 'Acumulado'], Object.keys(fat).map((u) => [u, ...fat[u], soma12(fat[u])])]];
+    S.empresas.forEach((e) => { const d = imp[e.codigo] || { cats: {} }; ab.push(['Impostos ' + e.nome, ['Imposto', ...MES3, 'Acumulado'], Object.keys(d.cats).map((c) => [c, ...d.cats[c], soma12(d.cats[c])])]); });
+    await exportaAbas(`faturamento_${fatAno}.xlsx`, ab);
+  }
+  async function excelDre() {
+    const cab = ['Linha', 'DBSB', '3AB (M e F)', 'Grupo 3AB'], mes = [], c = dreCalc(dreAno, dreM, draftDre || dreEntSalva(dreAno, dreM));
+    const ano = Array.from({ length: 12 }, (_, i) => dreCalc(dreAno, i + 1, dreEntSalva(dreAno, i + 1)));
+    await exportaAbas(`dre_${dreAno}.xlsx`, [[`DRE ${MES3[dreM - 1]}-${dreAno}`, cab, DRE_LIN.map(([k, r]) => [r, c.dbsb[k], c.tres[k], c.grupo[k]])],
+      ['Resultado mês a mês', ['Empresa', ...MES3, 'Acumulado'], [['DBSB', 'dbsb'], ['3AB', 'tres'], ['Grupo 3AB', 'grupo']].map(([n, k]) => [n, ...ano.map((x) => x[k].resultado), F.round2(ano.reduce((s, x) => s + x[k].resultado, 0))])]]);
+  }
+  function resumoTexto() {
+    const { ab, soma, menor, rec } = resumoKpis(), ra = F.resumoAplic(aplicSalva()), hoje = F.hojeISO();
+    const pp = F.periodos(ab, hoje), pr = F.periodos(rec, hoje);
+    return `Painel financeiro - ${F.fmtData(hoje)}\n\nSaldo em bancos: ${F.brl(F.totalSaldos(S))}\nA pagar em aberto: ${F.brl(soma(ab))}\nA receber em aberto: ${F.brl(soma(rec))}\nMenor saldo projetado: ${F.brl(menor)}\nAplicações: ${F.brl(ra.atual)} (acima do limite: ${F.brl(ra.disponivel)})\n\nA pagar hoje: ${F.brl(pp.hoje.total)} | na semana: ${F.brl(pp.semana.total)} | no mês: ${F.brl(pp.mes.total)}\nA receber hoje: ${F.brl(pr.hoje.total)} | na semana: ${F.brl(pr.semana.total)} | no mês: ${F.brl(pr.mes.total)}`;
+  }
+  async function copiaResumo() {
+    const t = resumoTexto();
+    try { await navigator.clipboard.writeText(t); toast('Resumo copiado.'); } catch (e) { window.prompt('Copie o resumo:', t); }
+  }
+  function emailResumo() {
+    const dest = ($('#em-dest') && $('#em-dest').value.trim()) || '';
+    location.href = `mailto:${encodeURIComponent(dest)}?subject=${encodeURIComponent('Painel financeiro ' + F.fmtData(F.hojeISO()))}&body=${encodeURIComponent(resumoTexto())}`;
   }
 
   // ---------------------------------------------------------------- Aplicações
@@ -1003,7 +1142,7 @@
     if (p && p.erro) prev = `<div class="alerta erro"><b>ERRO</b><span>${esc(p.nome)}: ${esc(p.erro)}</span></div>`;
     else if (p) {
       const e = p.ext;
-      prev = `<div class="alerta ok"><b>LIDO</b><span>${esc(p.nome)}: saldo final de ${F.fmtData(e.dataSaldo)} = ${F.brl(e.saldo)}. ${e.movs.length} movimentos de aplicação/resgate RDC.</span></div>
+      prev = `<div class="alerta ok"><b>LIDO</b><span>${esc(p.nome)}: saldo final de ${F.fmtData(e.dataSaldo)} = ${F.brl(e.saldo)}. ${e.movs.length} movimentos de aplicação/resgate RDC e ${(e.tarifas || []).length} lançamentos de tarifa.</span></div>
         <div class="form"><label>Conta que recebe esse saldo<select data-extsel="conta">${S.saldos.map((s, i) => `<option value="${i}" ${String(i) === p.conta ? 'selected' : ''}>${esc(s.banco)} (${esc(s.conta)})</option>`).join('')}</select></label>
         <label>Empresa das aplicações (CNPJ)<select data-extsel="empresa">${unidades().map((x) => `<option ${x === p.empresa ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label></div>
         ${e.movs.length ? `<div class="rolagem"><table><thead><tr><th class="txt">Data</th><th class="txt">Aplicação</th><th class="txt">Tipo</th><th>Valor</th></tr></thead><tbody>${e.movs.map((m) => `<tr><td class="txt">${F.fmtData(m.data)}</td><td class="txt">Nº ${esc(m.num)}</td><td class="txt">${m.tipo === 'resgate' ? 'Resgate' : 'Aplicação'}</td><td>${F.brl(m.valor)}</td></tr>`).join('')}</tbody></table></div>` : ''}
@@ -1018,6 +1157,7 @@
   async function gravarExtrato() {
     const p = extratoPend; if (!p || p.erro) return;
     const idx = Number(p.conta), e = p.ext;
+    const nTar = await gravaTarifasExtrato(S.saldos[idx].banco, e.tarifas);
     draftSaldos = S.saldos.map((s) => ({ banco: s.banco, conta: s.conta, valor: s.valor }));
     draftSaldos[idx].valor = e.saldo;
     const linhas = draftSaldos.map((s, i) => ({ banco: s.banco, conta: s.conta || '', valor: Number(F.parseNum(s.valor)) || 0, ordem: i }));
@@ -1037,7 +1177,7 @@
     extratoPend = null;
     await carrega();
     pg();
-    toast(`Saldo atualizado (${F.brl(e.saldo)}). ${novas} aplicação(ões) nova(s), ${novosR} resgate(s) anotado(s).`);
+    toast(`Saldo atualizado (${F.brl(e.saldo)}). ${novas} aplicação(ões) nova(s), ${novosR} resgate(s) anotado(s), ${nTar} tarifa(s) anotada(s).`);
   }
 
   async function salvarSaldos() {
@@ -1061,7 +1201,7 @@
   function pDiretor() {
     const { ab, soma, menor, f, hoje, rec } = resumoKpis();
     return titulo('Painel do diretor', 'Somente leitura · posição de ' + F.fmtData(hoje)) + `
-      <div class="acoes" style="justify-content:flex-end"><button class="btn pri" data-act="excel">Baixar Excel enxuto</button></div>
+      <div class="acoes" style="justify-content:flex-end"><input id="em-dest" type="email" placeholder="e-mail do destinatário" style="max-width:260px"><button class="btn" data-act="email-painel">Enviar por e-mail</button><button class="btn" data-act="copia-resumo">Copiar resumo</button><button class="btn pri" data-act="excel">Baixar Excel enxuto</button></div>
       <section class="kpis">
         ${kpi(`Saldo em bancos (${F.fmtData(F.dataSaldo(S))})`, F.brl(F.totalSaldos(S)))}
         ${kpi('A pagar (em aberto)', F.brl(soma(ab)), plural(ab.length, 'título', 'títulos'))}
@@ -1182,6 +1322,13 @@
       'desfazer-baixa': async () => { await db.collection('titulos').doc(el.dataset.id).update({ baixa: null }); await carrega(); pg(); toast('Baixa desfeita.'); },
       'add-manual': incluirManual,
       'salvar-dre': salvarDre,
+      'salvar-emp': salvarEmp, 'salvar-tar': salvarTar, 'hist-seed': histSeed, 'excel-fat': excelFat, 'excel-dre': excelDre, 'email-painel': emailResumo, 'copia-resumo': copiaResumo,
+      'emp-add': () => { empCfg().push({ nome: '', empresa: 'DBSB', valor: 0, taxa: 0, parcelas: 1, data: F.hojeISO(), iof: 0, tac: 0, seguro: 0 }); pg(); },
+      'emp-planilha': () => { empCfg().push({ ...EMP_PLANILHA }); pg(); },
+      'emp-del': () => { if (confirm('Excluir este empréstimo?')) { empCfg().splice(Number(el.dataset.i), 1); pg(); } },
+      'tar-add': () => { const c = el.dataset.c, n = ($('#tn-' + c).value || '').trim().toUpperCase(); if (!n) { toast('Digite o nome da tarifa.', true); return; } tarSet(c, n, 1, 0); pg(); },
+      'lan-add': () => { const v = ($('#lan-nome').value || '').trim(); if (!v) { toast('Digite o nome do cliente.', true); return; } salvaLista('lanchonete', { clientes: [...lanNomes(), v] }); },
+      'lan-del': () => salvaLista('lanchonete', { clientes: lanNomes().filter((_, i) => i !== Number(el.dataset.i)) }),
       'salvar-custos': salvarCustos,
       'cu-seed': cuSeed,
       'cu-aba': () => { cuTab = el.dataset.k; pg(); },
@@ -1228,6 +1375,12 @@
       const v = F.parseNum(t.value);
       a[t.dataset.c] = Number.isFinite(v) && v > 0 ? v : 0;
       recalcContas();
+    } else if (t.dataset.tc) {
+      const [c, tf, m] = t.dataset.tc.split('|'); const v = F.parseNum(t.value); tarSet(c, tf, m, Number.isFinite(v) && v != null ? v : 0); tarCalc();
+    } else if (t.dataset.em) {
+      const [i, c] = t.dataset.em.split('|'), e = empCfg()[Number(i)];
+      if (t.dataset.k === 'n') { const v = F.parseNum(t.value); e[c] = Number.isFinite(v) && v != null ? v : 0; } else e[c] = t.value;
+      const r = $('#em-res-' + i); if (r) r.innerHTML = empTabela(e);
     } else if (t.dataset.cu) {
       if (t.dataset.k === 'n') { const v = F.parseNum(t.value); cuSet(t.dataset.cu, Number.isFinite(v) && v != null ? v : 0); } else cuSet(t.dataset.cu, t.value);
       cuCalc();
@@ -1272,6 +1425,9 @@
       filtroRec = { ini: $('#fr-ini').value || filtroRec.ini, fim: $('#fr-fim').value || filtroRec.fim };
       pg();
     } else if (t.id === 'f-dia') { diaSel = t.value; pg(); }
+    else if (t.id === 'tar-ano') { tarAno = Number(t.value); pg(); }
+    else if (t.dataset.em && t.tagName === 'SELECT') { empCfg()[Number(t.dataset.em.split('|')[0])].empresa = t.value; }
+    else if (t.id === 'dre-auto-custos' || t.id === 'dre-auto-fin') { await salvaLista('dreauto', { custos: $('#dre-auto-custos').value, financ: $('#dre-auto-fin').checked }); }
     else if (t.id === 'cu-ano') { cuAno = Number(t.value); pg(); }
     else if (t.id === 'cu-modo') { fatModo = t.value; pg(); }
     else if (t.id === 'dre-ano') { dreAno = Number(t.value); draftDre = null; pg(); }

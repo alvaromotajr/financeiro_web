@@ -311,13 +311,15 @@
     const cab = rows[h].map(norm), ix = (p) => cab.findIndex((x) => x.startsWith(p));
     const cD = ix('data'), cDoc = ix('doc'), cH = ix('hist'), cV = ix('valor');
     let saldo = null, dataSaldo = null, lidos = 0;
-    const movs = [];
+    const movs = [], tarifas = [];
     for (let i = h + 1; i < rows.length; i++) {
       const r = rows[i] || [], data = parseData(r[cD]), hist = norm(r[cH]);
       if (!data || !hist) continue;
       lidos++;
       const valor = parseNum(r[cV]);
       if (hist === 'saldo do dia' && Number.isFinite(valor) && (!dataSaldo || data > dataSaldo)) { dataSaldo = data; saldo = valor; }
+      const tf = Number.isFinite(valor) && valor < 0 ? classificaTarifa(r[cH]) : null;
+      if (tf) tarifas.push({ data, nome: tf, valor: round2(-valor) });
       const m = hist.match(/^(aplicacao|resgate) rdc/);
       if (m && Number.isFinite(valor)) {
         const num = (String(r[cDoc] || '').match(/(\d+)\s*$/) || [])[1] || '';
@@ -326,7 +328,7 @@
     }
     if (saldo == null) throw new Error('Não achei a linha "SALDO DO DIA" nesse extrato.');
     movs.sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
-    return { saldo: round2(saldo), dataSaldo, movs, lidos };
+    return { saldo: round2(saldo), dataSaldo, movs, tarifas, lidos };
   }
 
   // ---- Extrato de apropriação diária de uma aplicação (texto do PDF do Sicoob)
@@ -505,10 +507,82 @@
     return { mo: moV, desl, man, total: round2(moV + man + desl) };
   }
 
+  // ---------------------------------------------------------------- Empréstimo (tabela Price com juros por dias corridos, como a aba AR)
+  function addMeses(iso, n) {            // EDATE
+    const y = Number(iso.slice(0, 4)), m = Number(iso.slice(5, 7)) - 1, d = Number(iso.slice(8, 10));
+    const t = new Date(Date.UTC(y, m + n, 1)), ult = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+    t.setUTCDate(Math.min(d, ult));
+    return t.toISOString().slice(0, 10);
+  }
+  function diaUtilApos(iso) {            // WORKDAY(data-1, 1): a própria data se for dia útil (seg a sex), senão a segunda
+    const d = new Date(iso + 'T00:00:00Z'); const w = d.getUTCDay();
+    if (w === 6) d.setUTCDate(d.getUTCDate() + 2); else if (w === 0) d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  }
+  function emprestimo(p) {
+    const V = Number(p.valor) || 0, taxa = (Number(p.taxa) || 0) / 100, n = Math.max(0, Math.floor(Number(p.parcelas) || 0)), d0 = p.data;
+    if (!V || !n || !d0) return { parcelas: [], valorParcela: 0, totalJuros: 0, liquido: V, totalPago: 0 };
+    const venc = [], fat = []; let ant = d0, acum = 0, soma = 0;
+    for (let i = 1; i <= n; i++) {
+      const v = diaUtilApos(addMeses(d0, i)); const dias = Math.round((new Date(v + 'T00:00:00Z') - new Date(ant + 'T00:00:00Z')) / 86400000);
+      const f = Math.pow(1 + taxa, dias / 30) - 1; acum = i === 1 ? 1 / (1 + f) : acum / (1 + f); soma += acum; venc.push([v, dias]); fat.push(f); ant = v;
+    }
+    const parc = V / soma; let saldo = V; const out = [];
+    for (let i = 0; i < n; i++) {
+      const juros = saldo * fat[i], amort = i === n - 1 ? saldo : round2(parc - juros), fim = round2(saldo - amort);
+      out.push({ n: i + 1, venc: venc[i][0], dias: venc[i][1], fat: fat[i], saldoIni: round2(saldo), juros: round2(juros), amort: round2(amort), parcela: round2(parc), saldoFin: fim });
+      saldo = fim;
+    }
+    const liq = round2(V - (Number(p.iof) || 0) - (Number(p.tac) || 0) - (Number(p.seguro) || 0));
+    return { parcelas: out, valorParcela: round2(parc), totalJuros: round2(out.reduce((s, x) => s + x.juros, 0)), liquido: liq, totalPago: round2(out.reduce((s, x) => s + x.parcela, 0)) };
+  }
+  function jurosEmpMes(itens, ano) {       // { DBSB:[12], '3AB':[12] } juros por mês de vencimento da parcela
+    const o = { DBSB: Array(12).fill(0), '3AB': Array(12).fill(0) };
+    (itens || []).forEach((e) => {
+      const g = e.empresa === 'DBSB' ? 'DBSB' : '3AB';
+      emprestimo(e).parcelas.forEach((x) => { if (Number(x.venc.slice(0, 4)) === ano) o[g][Number(x.venc.slice(5, 7)) - 1] = round2(o[g][Number(x.venc.slice(5, 7)) - 1] + x.juros); });
+    });
+    return o;
+  }
+
+  // ---------------------------------------------------------------- Tarifas bancárias
+  const TARIFAS = ['TARIFA PIX', 'DÉB.RATEIO ADM.FINANCEIRA', 'DEB.PARCELAS SUBSC./INTEGR', 'DÉBITO PACOTE SERVIÇOS', 'TARIFA DE COBRANCA', 'ENCARGOS EMPREST C/C', 'IOF S/EMPREST C/C', 'TAR PG SALARIO IB/CNB', 'TED', 'JUROS CONTA GARANTIDA'];
+  function classificaTarifa(hist) {
+    const h = norm(hist);
+    if (/tarifa pix/.test(h)) return TARIFAS[0];
+    if (/rateio adm/.test(h)) return TARIFAS[1];
+    if (/parcelas subsc/.test(h)) return TARIFAS[2];
+    if (/pacote/.test(h)) return TARIFAS[3];
+    if (/tarifa cobranca/.test(h)) return TARIFAS[4];
+    if (/encargos/.test(h)) return TARIFAS[5];
+    if (/\biof\b/.test(h)) return TARIFAS[6];
+    if (/tarifa pagamento salario|tar pg salario/.test(h)) return TARIFAS[7];
+    if (/juros conta garantida/.test(h)) return TARIFAS[9];
+    return null;
+  }
+  function tarifasAno(tar, ano, grupoDe) {  // tar = {ano:{conta:{tarifa:{mes:valor}}}} -> { DBSB:[12], '3AB':[12] }
+    const o = { DBSB: Array(12).fill(0), '3AB': Array(12).fill(0) };
+    Object.entries(((tar || {})[ano]) || {}).forEach(([conta, ts]) => {
+      const g = grupoDe(conta);
+      Object.values(ts || {}).forEach((ms) => Object.entries(ms || {}).forEach(([m, v]) => { o[g][Number(m) - 1] = round2(o[g][Number(m) - 1] + (Number(v) || 0)); }));
+    });
+    return o;
+  }
+  function lanchoneteAno(S, ano, nomes, unidadeDe) {   // faturamento (a receber) de clientes que casam com a lista, por unidade
+    const out = {};
+    if (!(nomes || []).length) return out;
+    (S.receber || []).forEach((t) => {
+      if (Number(t.vencimento.slice(0, 4)) !== ano || !casaForn(t.cliente, nomes)) return;
+      const u = unidadeDe(t), m = Number(t.vencimento.slice(5, 7));
+      const v = (out[u] = out[u] || Array(12).fill(0)); v[m - 1] = round2(v[m - 1] + t.valor);
+    });
+    return out;
+  }
+
   root.Fin = {
     SEMANA, round2, addDias, diaSemana, hojeISO, fmtData, fmtDiaMes, diasEntre, brl, norm, parseNum, parseData,
     parseRelatorio, resumePagar, resumeReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, topClientes,
-    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre, chaveTitulo, mesclaPagar, parseTexto, FORN_PADRAO, normForn, casaForn, custoFornMes, porRefeicao, consumoLinha, combustivel, mediaRsKm, manutencao,
+    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre, chaveTitulo, mesclaPagar, parseTexto, FORN_PADRAO, normForn, casaForn, custoFornMes, porRefeicao, consumoLinha, combustivel, mediaRsKm, manutencao, addMeses, diaUtilApos, emprestimo, jurosEmpMes, TARIFAS, classificaTarifa, tarifasAno, lanchoneteAno,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fin;
 })(typeof window !== 'undefined' ? window : globalThis);
