@@ -129,3 +129,7 @@ td input.moeda{min-width:130px}
 
 textarea{width:100%;border:1px solid #CBD3DD;border-radius:8px;padding:10px;font:inherit;max-width:100%}
 @media (max-width:820px){textarea{font-size:16px}}
+
+.kpi.link{cursor:pointer;transition:box-shadow .15s,transform .15s}
+.kpi.link:hover,.kpi.link:focus-visible{box-shadow:0 4px 14px rgba(20,50,79,.18);transform:translateY(-1px);outline:2px solid var(--laranja)}
+.nota .btn.mini{margin-left:6px}

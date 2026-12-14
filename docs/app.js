@@ -1,7 +1,7 @@
 /* SISTEMA FINANCEIRO - telas. As regras de cálculo ficam em logic.js. */
 (function () {
   'use strict';
-  const VERSAO = 'v1.0.0';
+  const VERSAO = 'v1.1.0';
   const F = window.Fin;
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -17,7 +17,7 @@
   let extratoPend = null;             // extrato Sicoob lido, ainda não gravado
   let filtro = { ini: F.hojeISO(), fim: F.addDias(F.hojeISO(), 30) };
   let filtroRec = { ini: F.hojeISO(), fim: F.addDias(F.hojeISO(), 30) };
-  let diaSel = null, diaSelRec = null;
+  let diaSel = null, diaSelRec = null, foco = null;   // foco = filtro vindo de um clique no painel
   let draftAplic = null, draftResg = null, draftLimite = null, sim = { valor: 1000000, taxa: '13,96', dias: 30 };
   let draftSaldos = null, draftEntradas = null, draftEmpresas = null, draftAjustes = {};
   let usuarios = [];
@@ -199,7 +199,7 @@
 
   function pg() {
     const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, fat: pFat, dre: pDre, custos: pCustos, emp: pEmprestimos, tar: pTarifas, diretor: pDiretor, cadastros: pCadastros }[pagina];
-    $('#pg').innerHTML = fn();
+    $('#pg').innerHTML = fn() + apagarBloco(pagina);
     if (pagina === 'contas') recalcContas();
   }
 
@@ -215,12 +215,14 @@
     const est = avLer(), agora = Date.now(), min = !!est['min_' + id];
     const rot = { erro: 'ATENÇÃO', aviso: 'AVISO', info: 'INFO', ok: 'OK' };
     const vis = [], ocultos = [];
-    l.forEach(([t, x]) => { const k = avChave(t, x); (est[k] && est[k] > agora ? ocultos : vis).push([t, x, k]); });
+    l.forEach(([t, x, go]) => { const k = avChave(t, x); (est[k] && est[k] > agora ? ocultos : vis).push([t, x, k, go]); });
     const topo = `<div class="avtopo"><b>Avisos (${vis.length})</b><span>${ocultos.length ? `<button class="btn mini" data-act="av-mostrar" data-id="${id}">Mostrar ${ocultos.length} oculto(s)</button>` : ''}<button class="btn mini" data-act="av-min" data-id="${id}">${min ? 'Expandir' : 'Minimizar'}</button></span></div>`;
     if (min) return `<div class="avbloco">${topo}</div>`;
-    return `<div class="avbloco">${topo}${vis.map(([t, x, k]) => `<div class="alerta ${t}"><b>${rot[t]}</b><span>${esc(x)}</span><span class="avbtn"><button data-act="av-depois" data-k="${k}" title="Lembrar daqui a 2 horas">Lembrar depois</button><button data-act="av-fechar" data-k="${k}" title="Fechar até amanhã" aria-label="Fechar">✕</button></span></div>`).join('') || '<p class="nota">Nenhum aviso agora.</p>'}</div>`;
+    return `<div class="avbloco">${topo}${vis.map(([t, x, k, go]) => `<div class="alerta ${t}"><b>${rot[t]}</b><span>${esc(x)}</span><span class="avbtn">${go && ehAdmin() ? `<button data-act="ir-foco" data-p="${go.p}" data-ini="${go.ini || ''}" data-fim="${go.fim || ''}" data-rot="${esc(go.rot || '')}" title="Ir para o local do aviso">Ver</button>` : ''}<button data-act="av-depois" data-k="${k}" title="Lembrar daqui a 2 horas">Lembrar depois</button><button data-act="av-fechar" data-k="${k}" title="Fechar até amanhã" aria-label="Fechar">✕</button></span></div>`).join('') || '<p class="nota">Nenhum aviso agora.</p>'}</div>`;
   }
-  const kpi = (r, v, d, neg) => `<div class="card kpi"><div class="rot">${r}</div><div class="val ${neg ? 'neg' : ''}">${v}</div><div class="dica">${d || ''}</div></div>`;
+  const ehAdmin = () => !!user && user.perfil === 'admin';
+  const goAttr = (go) => (go && ehAdmin() ? ` data-act="ir-foco" data-p="${go.p}" data-ini="${go.ini || ''}" data-fim="${go.fim || ''}" data-rot="${esc(go.rot || '')}" role="link" tabindex="0" title="Clique para ver"` : '');
+  const kpi = (r, v, d, neg, go) => `<div class="card kpi${go && ehAdmin() ? ' link' : ''}"${goAttr(go)}><div class="rot">${r}</div><div class="val ${neg ? 'neg' : ''}">${v}</div><div class="dica">${d || ''}</div></div>`;
   const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
 
   /** Hoje, semana e mês de contas a pagar ou a receber, com a data da última atualização. */
@@ -228,14 +230,16 @@
     const hoje = F.hojeISO(), p = F.periodos(lista, hoje), up = F.ultimaAtualizacao(S, tipo);
     const d = (iso) => F.fmtDiaMes(iso);
     const mes = MESES[Number(hoje.slice(5, 7)) - 1];
+    const pag = tipo === 'pagar' ? 'contas' : 'receber', nm = tipo === 'pagar' ? 'Contas a pagar' : 'Contas a receber';
+    const go = (x, r) => ({ p: pag, ini: x.ini, fim: x.fim, rot: `${nm}: ${r}` });
     return `<section class="bloco">
       <div class="cab"><h2>${rotulo}</h2><span class="nota">Última atualização: <b>${up ? esc(up) : 'nenhuma importação ainda'}</b></span></div>
       <div class="kpis">
-        ${kpi(`Hoje · ${d(hoje)}`, F.brl(p.hoje.total), plural(p.hoje.n, 'título', 'títulos'))}
-        ${kpi(`Esta semana · ${d(p.semana.ini)} a ${d(p.semana.fim)}`, F.brl(p.semana.total), plural(p.semana.n, 'título', 'títulos'))}
-        ${kpi(`Este mês · ${mes}`, F.brl(p.mes.total), plural(p.mes.n, 'título', 'títulos'))}
+        ${kpi(`Hoje · ${d(hoje)}`, F.brl(p.hoje.total), plural(p.hoje.n, 'título', 'títulos'), false, go(p.hoje, 'hoje'))}
+        ${kpi(`Esta semana · ${d(p.semana.ini)} a ${d(p.semana.fim)}`, F.brl(p.semana.total), plural(p.semana.n, 'título', 'títulos'), false, go(p.semana, 'esta semana'))}
+        ${kpi(`Este mês · ${mes}`, F.brl(p.mes.total), plural(p.mes.n, 'título', 'títulos'), false, go(p.mes, 'este mês'))}
       </div>
-      ${p.vencidos.n ? `<p class="nota neg">${plural(p.vencidos.n, 'título em aberto já venceu', 'títulos em aberto já venceram')}: ${F.brl(p.vencidos.total)}</p>` : ''}
+      ${p.vencidos.n ? `<p class="nota neg">${plural(p.vencidos.n, 'título em aberto já venceu', 'títulos em aberto já venceram')}: ${F.brl(p.vencidos.total)} ${ehAdmin() ? `<button class="btn mini" data-act="ir-foco" data-p="${pag}" data-ini="0000-01-01" data-fim="${F.addDias(hoje, -1)}" data-rot="${nm}: vencidos">Ver vencidos</button>` : ''}</p>` : ''}
     </section>`;
   }
 
@@ -275,11 +279,11 @@
     return titulo('Painel inicial', 'Hoje é ' + F.fmtData(hoje)) +
       `<section>${alertasHtml(F.alertas(S), 'inicio')}</section>
       <section class="kpis">
-        ${kpi(`Saldo em bancos (${F.fmtData(F.dataSaldo(S))})`, F.brl(F.totalSaldos(S)), `${S.saldos.length} contas`)}
-        ${kpi('A pagar (em aberto)', F.brl(soma(ab)), plural(ab.length, 'título', 'títulos'))}
-        ${kpi('A receber (em aberto)', F.brl(soma(rec)), plural(rec.length, 'título', 'títulos'))}
-        ${kpi('Menor saldo projetado', F.brl(menor), '', menor < 0)}
-        ${(() => { const ra = F.resumoAplic(aplicSalva()); return kpi('Aplicações (valor atual)', F.brl(ra.atual), 'acima do limite: ' + F.brl(ra.disponivel), ra.disponivel < 0); })()}
+        ${kpi(`Saldo em bancos (${F.fmtData(F.dataSaldo(S))})`, F.brl(F.totalSaldos(S)), `${S.saldos.length} contas`, false, { p: 'saldos' })}
+        ${kpi('A pagar (em aberto)', F.brl(soma(ab)), plural(ab.length, 'título', 'títulos'), false, { p: 'contas', ini: '0000-01-01', fim: '9999-12-31', rot: 'Contas a pagar: todos em aberto' })}
+        ${kpi('A receber (em aberto)', F.brl(soma(rec)), plural(rec.length, 'título', 'títulos'), false, { p: 'receber', ini: '0000-01-01', fim: '9999-12-31', rot: 'Contas a receber: todos em aberto' })}
+        ${kpi('Menor saldo projetado', F.brl(menor), '', menor < 0, { p: 'saldos' })}
+        ${(() => { const ra = F.resumoAplic(aplicSalva()); return kpi('Aplicações (valor atual)', F.brl(ra.atual), 'acima do limite: ' + F.brl(ra.disponivel), ra.disponivel < 0, { p: 'aplic' }); })()}
       </section>
       ${blocoPeriodos('Contas a pagar', ab, 'pagar')}
       ${blocoPeriodos('Contas a receber', rec, 'receber')}
@@ -336,7 +340,7 @@
     if (!diaSel || !dias.some((d) => d.dia === diaSel)) diaSel = dias.length ? dias[0].dia : null;
     const detalhe = diaSel ? S.titulos.filter((t) => !t.baixa && t.vencimento === diaSel) : [];
 
-    return titulo('Contas a pagar') + blocoPeriodos('Resumo das contas a pagar', S.titulos.filter((t) => !t.baixa), 'pagar') + `
+    return titulo('Contas a pagar') + blocoPeriodos('Resumo das contas a pagar', S.titulos.filter((t) => !t.baixa), 'pagar') + focoHtml('pagar') + `
       <section class="card"><h2>1. Importar relatório do Teknisa</h2>
         <label class="soltar" style="cursor:pointer"><b>Escolha os relatórios "Títulos a Pagar/Pagos" (Excel)</b>
           <span class="nota">Pode marcar todos de uma vez, um por empresa. O sistema reconhece a empresa pelo código.</span>
@@ -445,6 +449,24 @@
   }
 
   const ehPagar = (t) => (t.tipo || 'pagar') === 'pagar';
+  function focoHtml(tipo) {
+    if (!foco || foco.p !== (tipo === 'pagar' ? 'contas' : 'receber')) return '';
+    const base = tipo === 'pagar' ? S.titulos.filter((t) => !t.baixa) : F.abertosRec(S);
+    const itens = base.filter((t) => t.vencimento >= foco.ini && t.vencimento <= foco.fim).sort((a, b) => (a.vencimento < b.vencimento ? -1 : a.vencimento > b.vencimento ? 1 : 0));
+    const nomeEmp = Object.fromEntries(S.empresas.map((e) => [e.codigo, e.nome]));
+    const total = F.round2(itens.reduce((s, t) => s + t.valor, 0));
+    const per = foco.ini <= '0000-01-01' ? (foco.fim >= '9999' ? '' : ' até ' + F.fmtData(foco.fim)) : (foco.ini === foco.fim ? ' · ' + F.fmtData(foco.ini) : ' · ' + F.fmtData(foco.ini) + ' a ' + F.fmtData(foco.fim));
+    const corpo = !itens.length ? '<p class="nota">Nenhum título nesse filtro.</p>' : tipo === 'pagar'
+      ? `<div class="rolagem"><table><thead><tr><th class="txt"><input type="checkbox" id="bx-todos" aria-label="Marcar todos" style="min-height:0;width:auto"></th><th class="txt">Vencimento</th><th class="txt">Empresa</th><th class="txt">Fornecedor</th><th>Valor</th><th class="txt">Nota fiscal</th></tr></thead><tbody>
+        ${itens.map((t) => `<tr><td class="txt"><input type="checkbox" data-bx="${esc(t.id)}" ${bxSel.has(t.id) ? 'checked' : ''} aria-label="Marcar" style="min-height:0;width:auto"></td><td class="txt nw">${F.fmtData(t.vencimento)}</td><td class="txt nw">${esc(nomeEmp[t.empresa_cod] || t.empresa_cod)}</td><td class="txt larga">${esc(t.fornecedor)}</td><td>${F.brl(t.valor)}</td><td class="txt nw">${esc(t.nf)}</td></tr>`).join('')}
+        <tr class="total"><td></td><td class="txt" colspan="3">Total (${plural(itens.length, 'título', 'títulos')})</td><td>${F.brl(total)}</td><td></td></tr></tbody></table></div>
+        <div class="form"><label>Data do pagamento<input type="date" id="bx-data" value="${esc(bxData || F.hojeISO())}"></label></div>
+        <div class="acoes"><button class="btn pri" data-act="baixar-sel">Dar baixa nos marcados</button></div>`
+      : `<div class="rolagem"><table><thead><tr><th class="txt">Vencimento</th><th class="txt">Empresa</th><th class="txt">Cliente</th><th>Valor</th><th class="txt">Nota fiscal</th></tr></thead><tbody>
+        ${itens.map((t) => `<tr><td class="txt nw">${F.fmtData(t.vencimento)}</td><td class="txt nw">${esc(nomeEmp[t.empresa_cod] || t.empresa_cod)}</td><td class="txt larga">${esc(t.cliente)}</td><td>${F.brl(t.valor)}</td><td class="txt nw">${esc(t.nf)}</td></tr>`).join('')}
+        <tr class="total"><td class="txt" colspan="3">Total (${plural(itens.length, 'título', 'títulos')})</td><td>${F.brl(total)}</td><td></td></tr></tbody></table></div>`;
+    return `<section class="card" id="foco" style="border:2px solid var(--laranja)"><div class="cab"><h2>${esc(foco.rot || 'Títulos filtrados')}</h2><button class="btn mini" data-act="limpa-foco">Fechar filtro</button></div>${corpo}</section>`;
+  }
 
   async function gravarImport() {
     let total = 0, ignorados = 0;
@@ -504,7 +526,7 @@
     const detalhe = diaSelRec ? rec.filter((t) => t.vencimento === diaSelRec) : [];
     const totalPer = F.round2(dias.reduce((s, d) => s + d.total, 0));
 
-    return titulo('Contas a receber') + blocoPeriodos('Resumo das contas a receber', rec, 'receber') + `
+    return titulo('Contas a receber') + blocoPeriodos('Resumo das contas a receber', rec, 'receber') + focoHtml('receber') + `
       <section class="card"><h2>1. Importar relatório do Teknisa</h2>
         <label class="soltar" style="cursor:pointer"><b>Escolha os relatórios "Títulos a Receber/Recebidos" (Excel)</b>
           <span class="nota">Pode marcar todos de uma vez. O relatório do Teknisa não traz a empresa: depois de ler, escolha a empresa de cada arquivo.</span>
@@ -942,6 +964,42 @@
     location.href = `mailto:${encodeURIComponent(dest)}?subject=${encodeURIComponent('Painel financeiro ' + F.fmtData(F.hojeISO()))}&body=${encodeURIComponent(resumoTexto())}`;
   }
 
+  // ---------------------------------------------------------------- Apagar lançamentos (por aba e geral)
+  const delTodos = async (col, filtroFn) => { const l = (await lista(col)).filter(filtroFn || (() => true)); await lotes(l.map((x) => ({ tipo: 'del', ref: db.collection(col).doc(x.id) }))); };
+  const delCfg = (n) => db.collection('config').doc(n).delete();
+  const APAGAR = {
+    contas: { rot: 'contas a pagar', desc: 'Apaga todos os títulos a pagar, o histórico de importações do contas a pagar e as estimativas por dia.', fn: async () => { await delTodos('titulos', ehPagar); await delTodos('imports', (i) => (i.tipo || 'pagar') === 'pagar'); await delTodos('ajustes'); } },
+    receber: { rot: 'contas a receber', desc: 'Apaga todos os títulos a receber e o histórico de importações do contas a receber.', fn: async () => { await delTodos('titulos', (t) => t.tipo === 'receber'); await delTodos('imports', (i) => i.tipo === 'receber'); } },
+    saldos: { rot: 'saldos e entradas', desc: 'Apaga os saldos dos bancos e as entradas previstas do fluxo de caixa.', fn: async () => { await substitui('saldos', []); await substitui('entradas', []); await delCfg('data_saldo'); } },
+    aplic: { rot: 'aplicações', desc: 'Apaga as aplicações e os resgates. O limite é mantido.', fn: async () => { const ap = aplicSalva(); await db.collection('config').doc('aplicacoes').set({ valor: { itens: [], resgates: [], limite: ap.limite, atualizado: '' } }); } },
+    fat: { rot: 'histórico e lanchonete', desc: 'Apaga o histórico da planilha e a lista de clientes da lanchonete. O faturamento dos títulos a receber não é apagado aqui (apague em Contas a receber).', fn: async () => { await delCfg('hist'); await delCfg('lanchonete'); } },
+    dre: { rot: 'valores da DRE', desc: 'Apaga os valores digitados da DRE (custos, folha, despesas etc.).', fn: async () => { await delCfg('dre'); } },
+    custos: { rot: 'custos mensais', desc: 'Apaga refeições, coifa, luz, água, combustível, manutenção e a lista de fornecedores (volta ao padrão).', fn: async () => { await delCfg('custos'); } },
+    emp: { rot: 'empréstimos', desc: 'Apaga todos os empréstimos cadastrados.', fn: async () => { await delCfg('emprestimos'); } },
+    tar: { rot: 'tarifas bancárias', desc: 'Apaga todas as tarifas lançadas.', fn: async () => { await delCfg('tarifas'); } },
+  };
+  function apagarBloco(p) {
+    if (!ehAdmin()) return '';
+    if (p === 'cadastros') return `<section class="card"><h2>Apagar TUDO (todas as abas)</h2><p class="nota">Apaga contas a pagar e a receber, saldos, aplicações, histórico, DRE, custos, empréstimos e tarifas. Mantém as empresas, os usuários e o seu login. Não dá para desfazer.</p>
+      <div class="form"><label>Para confirmar, digite APAGAR<input id="apagar-confirma" autocomplete="off"></label></div>
+      <div class="acoes"><button class="btn" data-act="apagar-tudo" style="color:#b3261e;border-color:#b3261e">Apagar tudo</button></div></section>`;
+    const a = APAGAR[p]; if (!a) return '';
+    return `<section class="card"><h2>Apagar lançamentos desta aba</h2><p class="nota">${a.desc}</p><div class="acoes"><button class="btn" data-act="apagar" data-k="${p}" style="color:#b3261e;border-color:#b3261e">Apagar ${a.rot}</button></div></section>`;
+  }
+  function zeraRascunhos() { draftDre = null; draftCustos = null; draftEmp = null; draftTar = null; foco = null; bxSel = new Set(); diaSel = diaSelRec = null; pendentes = []; recPend = []; }
+  async function apagarAba(k) {
+    const a = APAGAR[k]; if (!a) return;
+    if (!confirm(`Apagar ${a.rot}?\n\n${a.desc}\n\nNão dá para desfazer.`)) return;
+    if (!confirm('Tem certeza? Esta é a segunda confirmação.')) return;
+    await a.fn(); await carrega(); zeraRascunhos(); pg(); toast(`Apagado: ${a.rot}.`);
+  }
+  async function apagarTudo() {
+    if (($('#apagar-confirma').value || '').trim().toUpperCase() !== 'APAGAR') { toast('Digite APAGAR para confirmar.', true); return; }
+    if (!confirm('Apagar TUDO, em todas as abas? Não dá para desfazer.')) return;
+    for (const k of Object.keys(APAGAR)) await APAGAR[k].fn();
+    await carrega(); zeraRascunhos(); pg(); toast('Todos os lançamentos foram apagados.');
+  }
+
   // ---------------------------------------------------------------- Aplicações
   // leitura de PDF no navegador (pdf.js, carregado só quando preciso)
   async function pdfJs() {
@@ -1300,7 +1358,13 @@
     const act = el.dataset.act, i = Number(el.dataset.i);
     if (el.tagName === 'A') ev.preventDefault();
     const acoes = {
-      'ir': () => { pagina = el.dataset.p; desenha(); window.scrollTo(0, 0); },
+      'ir': () => { pagina = el.dataset.p; foco = null; desenha(); window.scrollTo(0, 0); },
+      'ir-foco': () => {
+        const d = el.dataset; pagina = d.p; foco = d.ini ? { p: d.p, ini: d.ini, fim: d.fim, rot: d.rot } : null; desenha();
+        if (foco) setTimeout(() => { const f = $('#foco'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 60); else window.scrollTo(0, 0);
+      },
+      'limpa-foco': () => { foco = null; pg(); },
+      'apagar': () => apagarAba(el.dataset.k), 'apagar-tudo': apagarTudo,
       'sair': () => auth.signOut(),
       'ir-login': () => telaLogin(false),
       'ir-primeiro': () => telaLogin(true),
@@ -1366,6 +1430,8 @@
     };
     if (acoes[act]) await acoes[act]();
   }));
+
+  document.addEventListener('keydown', (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.getAttribute && ev.target.getAttribute('role') === 'link') { ev.preventDefault(); ev.target.click(); } });
 
   document.addEventListener('input', (ev) => {
     const t = ev.target;

@@ -248,35 +248,35 @@
     const neg = f.filter((x) => x.saldo < 0);
     if (neg.length) {
       const pior = neg.reduce((a, b) => (b.saldo < a.saldo ? b : a));
-      out.push(['erro', `O saldo projetado fica negativo a partir de ${fmtData(neg[0].dia)}. O pior dia é ${fmtData(pior.dia)}: ${brl(pior.saldo)}.`]);
+      out.push(['erro', `O saldo projetado fica negativo a partir de ${fmtData(neg[0].dia)}. O pior dia é ${fmtData(pior.dia)}: ${brl(pior.saldo)}.`, { p: 'saldos' }]);
     }
     const importadas = new Set((S.imports || []).filter((i) => (i.tipo || 'pagar') === 'pagar').map((i) => i.empresa_cod));
     S.empresas.forEach((e) => {
-      if (!importadas.has(e.codigo)) out.push(['aviso', `Ainda não importei o relatório de ${e.nome} (código ${e.codigo}).`]);
+      if (!importadas.has(e.codigo)) out.push(['aviso', `Ainda não importei o relatório de ${e.nome} (código ${e.codigo}).`, { p: 'contas' }]);
     });
     const ab = abertos(S);
     if (ab.length) {
       const soma = (ls) => round2(ls.reduce((s, t) => s + t.valor, 0));
       const amanha = addDias(hoje, 1);
       const a = ab.filter((t) => t.vencimento === amanha);
-      if (a.length) out.push(['info', `Amanhã (${fmtData(amanha)}) vencem ${a.length} títulos, somando ${brl(soma(a))}.`]);
+      if (a.length) out.push(['info', `Amanhã (${fmtData(amanha)}) vencem ${a.length} títulos, somando ${brl(soma(a))}.`, { p: 'contas', ini: amanha, fim: amanha, rot: 'Contas a pagar de amanhã (' + fmtData(amanha) + ')' }]);
       const h = ab.filter((t) => t.vencimento === hoje);
-      out.push(['info', `Hoje (${fmtData(hoje)}): ` + (h.length ? `${h.length} títulos em aberto, somando ${brl(soma(h))}.` : 'nenhum título em aberto vence hoje.')]);
+      out.push(['info', `Hoje (${fmtData(hoje)}): ` + (h.length ? `${h.length} títulos em aberto, somando ${brl(soma(h))}.` : 'nenhum título em aberto vence hoje.'), { p: 'contas', ini: hoje, fim: hoje, rot: 'Contas a pagar de hoje (' + fmtData(hoje) + ')' }]);
       const v = ab.filter((t) => t.vencimento < hoje);
-      if (v.length) out.push(['aviso', `${v.length} títulos em aberto já venceram, somando ${brl(soma(v))}.`]);
+      if (v.length) out.push(['aviso', `${v.length} títulos em aberto já venceram, somando ${brl(soma(v))}.`, { p: 'contas', ini: '0000-01-01', fim: addDias(hoje, -1), rot: 'Contas a pagar vencidas' }]);
     }
     const rec = abertosRec(S);
-    if (!(S.receber || []).length) out.push(['aviso', 'Nenhum relatório de contas a receber foi importado ainda.']);
+    if (!(S.receber || []).length) out.push(['aviso', 'Nenhum relatório de contas a receber foi importado ainda.', { p: 'receber' }]);
     else {
       const somaR = (ls) => round2(ls.reduce((s, t) => s + t.valor, 0));
       const rh = rec.filter((t) => t.vencimento === hoje);
-      if (rh.length) out.push(['info', `A receber hoje: ${rh.length} títulos, somando ${brl(somaR(rh))}.`]);
+      if (rh.length) out.push(['info', `A receber hoje: ${rh.length} títulos, somando ${brl(somaR(rh))}.`, { p: 'receber', ini: hoje, fim: hoje, rot: 'Contas a receber de hoje (' + fmtData(hoje) + ')' }]);
       const rv = rec.filter((t) => t.vencimento < hoje);
-      if (rv.length) out.push(['aviso', `${rv.length} títulos a receber já venceram, somando ${brl(somaR(rv))}.`]);
+      if (rv.length) out.push(['aviso', `${rv.length} títulos a receber já venceram, somando ${brl(somaR(rv))}.`, { p: 'receber', ini: '0000-01-01', fim: addDias(hoje, -1), rot: 'Contas a receber vencidas' }]);
     }
     const up = ultimaAtualizacao(S, 'pagar'), ur = ultimaAtualizacao(S, 'receber');
     if (up || ur) out.push(['ok', `Última atualização — contas a pagar: ${up || 'nunca'} · contas a receber: ${ur || 'nunca'}.`]);
-    else out.push(['aviso', 'Nenhum relatório do Teknisa foi importado ainda.']);
+    else out.push(['aviso', 'Nenhum relatório do Teknisa foi importado ainda.', { p: 'contas' }]);
     return out;
   }
 
