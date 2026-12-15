@@ -579,10 +579,88 @@
     return out;
   }
 
+  // ---------------------------------------------------------------- Crédito de CBS (NF-e de entrada)
+  const CBS_PADRAO = {"aliq": 10.5, "redutor": 0.1, "base": 1, "empresas": [{"cnpj": "04042317000141", "nome": "DBSB Refeições Ltda", "estab": "Matriz - São Paulo", "regime": "Lucro Presumido", "toma": "Sim"}, {"cnpj": "07293540000150", "nome": "3 AB Alimentação e Nutrição Ltda - Matriz", "estab": "Matriz - Guarulhos", "regime": "Simples Nacional híbrido", "toma": "Sim"}, {"cnpj": "07293540000230", "nome": "3 AB Alimentação e Nutrição Ltda - Filial", "estab": "Filial - São José dos Campos", "regime": "Simples Nacional híbrido", "toma": "Sim"}], "classes": [{"c": "000001", "cst": "000", "trat": "Alíquota padrão", "red": 0, "regra": "Sim"}, {"c": "200003", "cst": "200", "trat": "Redução 100% (alíquota zero)", "red": 1, "regra": "Sim"}, {"c": "200014", "cst": "200", "trat": "Redução 100% (alíquota zero)", "red": 1, "regra": "Sim"}, {"c": "200030", "cst": "200", "trat": "Redução 60%", "red": 0.6, "regra": "Sim"}, {"c": "200034", "cst": "200", "trat": "Redução 60%", "red": 0.6, "regra": "Sim"}, {"c": "200035", "cst": "200", "trat": "Redução 60%", "red": 0.6, "regra": "Sim"}, {"c": "200038", "cst": "200", "trat": "Redução 60%", "red": 0.6, "regra": "Sim"}, {"c": "410999", "cst": "410", "trat": "Não incidência (CST 410)", "red": 0, "regra": "Não"}, {"c": "620006", "cst": "620", "trat": "Monofásica (CST 620 - combustíveis)", "red": 0, "regra": "Revisar"}, {"c": "SEM", "cst": "-", "trat": "Sem destaque IBS/CBS na NF", "red": 0, "regra": "Revisar"}], "ncm": [[2, "Alimentos e bebidas"], [3, "Alimentos e bebidas"], [4, "Alimentos e bebidas"], [7, "Alimentos e bebidas"], [8, "Alimentos e bebidas"], [9, "Alimentos e bebidas"], [10, "Alimentos e bebidas"], [11, "Alimentos e bebidas"], [12, "Alimentos e bebidas"], [15, "Alimentos e bebidas"], [16, "Alimentos e bebidas"], [17, "Alimentos e bebidas"], [18, "Alimentos e bebidas"], [19, "Alimentos e bebidas"], [20, "Alimentos e bebidas"], [21, "Alimentos e bebidas"], [22, "Alimentos e bebidas"], [25, "Alimentos e bebidas"], [27, "Combustíveis e GLP"], [28, "Limpeza e químicos"], [33, "Outros"], [34, "Limpeza e químicos"], [35, "Outros"], [38, "Limpeza e químicos"], [39, "Descartáveis, embalagens e papel"], [40, "Descartáveis, embalagens e papel"], [44, "Descartáveis, embalagens e papel"], [48, "Descartáveis, embalagens e papel"], [56, "Outros"], [61, "Vestuário e calçados"], [62, "Vestuário e calçados"], [63, "Vestuário e calçados"], [64, "Vestuário e calçados"], [65, "Vestuário e calçados"], [68, "Outros"], [70, "Utensílios e equipamentos"], [72, "Outros"], [73, "Utensílios e equipamentos"], [76, "Utensílios e equipamentos"], [82, "Utensílios e equipamentos"], [83, "Outros"], [84, "Utensílios e equipamentos"], [85, "Utensílios e equipamentos"], [96, "Utensílios e equipamentos"]]};
+  function xmlDec(s) { return String(s == null ? '' : s).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&').trim(); }
+  function xTag(b, tag) { const m = new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + tag + '>').exec(b || ''); return m ? xmlDec(m[1]) : ''; }
+  function xBloco(b, tag) { const m = new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + tag + '>').exec(b || ''); return m ? m[1] : ''; }
+  /** lê uma NF-e (texto do XML). Devolve null se não for NF-e, ou {chave, status, ...itens} */
+  function parseNFe(xml) {
+    const mi = /<infNFe\b[^>]*\bId="NFe(\d{44})"/.exec(xml);
+    if (!mi) return null;
+    const chave = mi[1], ide = xBloco(xml, 'ide'), emit = xBloco(xml, 'emit'), dest = xBloco(xml, 'dest');
+    const prot = /<infProt[\s\S]*?<cStat>(\d+)<\/cStat>/.exec(xml);
+    const dh = xTag(ide, 'dhEmi') || xTag(ide, 'dEmi');
+    const itens = [];
+    const re = /<det\b[^>]*\bnItem="(\d+)"[^>]*>([\s\S]*?)<\/det>/g; let m;
+    while ((m = re.exec(xml))) {
+      const det = m[2], prod = xBloco(det, 'prod'), ibs = xBloco(det, 'IBSCBS'), g = xBloco(ibs, 'gIBSCBS');
+      const gc = xBloco(g, 'gCBS'), bc = xTag(g, 'vBC');
+      itens.push({ n: Number(m[1]), p: xTag(prod, 'xProd'), ncm: xTag(prod, 'NCM'), cf: xTag(prod, 'CFOP'), u: xTag(prod, 'uCom'),
+        q: Number(xTag(prod, 'qCom')) || 0, v: Number(xTag(prod, 'vProd')) || 0, fr: Number(xTag(prod, 'vFrete')) || 0, ds: Number(xTag(prod, 'vDesc')) || 0, ou: Number(xTag(prod, 'vOutro')) || 0,
+        bc: bc === '' ? null : Number(bc), cl: xTag(ibs, 'cClassTrib'), cbs: Number(xTag(gc, 'vCBS')) || 0 });
+    }
+    return { chave, status: prot ? prot[1] : '', dest: xTag(dest, 'CNPJ'), en: xTag(emit, 'xNome'), ec: xTag(emit, 'CNPJ'), crt: xTag(emit, 'CRT'), nf: Number(xTag(ide, 'nNF')) || 0, data: dh.slice(0, 10), itens };
+  }
+  /** lê um ZIP (ArrayBuffer/Uint8Array). inflate(bytes) -> Promise<Uint8Array> (deflate cru). Devolve [{nome, dados}] */
+  async function lerZip(buf, inflate) {
+    const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf), dv = new DataView(u.buffer, u.byteOffset, u.byteLength);
+    let e = -1; for (let i = u.length - 22; i >= Math.max(0, u.length - 70000); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+    if (e < 0) throw new Error('Arquivo ZIP inválido.');
+    const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true); const out = [], td = new TextDecoder('utf-8');
+    for (let k = 0; k < n; k++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) break;
+      const met = dv.getUint16(p + 10, true), cs = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), el = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+      const nome = td.decode(u.subarray(p + 46, p + 46 + nl)); p += 46 + nl + el + cl;
+      if (/\/$/.test(nome)) continue;
+      const ln = dv.getUint16(lo + 26, true), le = dv.getUint16(lo + 28, true), ini = lo + 30 + ln + le, bruto = u.subarray(ini, ini + cs);
+      out.push({ nome, dados: met === 0 ? bruto : met === 8 ? await inflate(bruto) : null });
+    }
+    return out.filter((x) => x.dados);
+  }
+  const cbsNum = (x) => Number(x) || 0;
+  const cbsAliqEf = (par) => (cbsNum(par.aliq) - cbsNum(par.redutor)) / 100;
+  /** calcula um item (o que as fórmulas da aba Itens faziam). it = item guardado; ctx = {emp (empresa), par} */
+  function cbsItem(it, ctx) {
+    const par = ctx.par, emp = (par.empresas || []).find((e) => e.cnpj === ctx.cnpj);
+    const cap = parseInt(String(it.ncm).slice(0, 2), 10), gr = (par.ncm || []).find((x) => x[0] === cap);
+    const cls = (par.classes || []).find((c) => c.c === (it.cl || 'SEM'));
+    const liq = round2(cbsNum(it.v) + cbsNum(it.fr) + cbsNum(it.ou) - cbsNum(it.ds));
+    const base = Number(par.base) === 1 && it.bc != null ? cbsNum(it.bc) : liq;
+    const red = cls ? cbsNum(cls.red) : 0;
+    const cbs = base * cbsAliqEf(par) * (1 - red);
+    const simples = it.crt === '1' || it.crt === '2';
+    let regra;
+    if (!emp || emp.toma !== 'Sim') regra = 'Não';
+    else { const r = cls ? cls.regra : 'Revisar'; regra = r === 'Não' ? 'Não' : r === 'Revisar' ? 'Revisar' : simples ? 'Revisar' : 'Sim'; }
+    const fim = it.aj || regra;
+    const alertas = [simples ? 'Fornecedor do Simples.' : '', it.cf === '5910' ? 'Bonificação/brinde.' : '', it.cf === '5929' ? 'Cupom fiscal (ECF).' : '', it.cf === '5949' ? 'CFOP 5949.' : '', String(it.ncm).slice(0, 2) === '27' ? 'Combustível/GLP.' : '', it.cl ? '' : 'Sem destaque de CBS na NF.'].filter(Boolean).join(' ');
+    return { empresa: emp ? emp.nome : 'CNPJ não cadastrado', grupo: (gr && gr[1]) || 'Outros', liq, trat: cls ? cls.trat : 'Classe não cadastrada', red, base, cbs, regra, fim,
+      credito: fim === 'Sim' ? cbs : 0, revisao: fim === 'Revisar' ? cbs : 0, alertas };
+  }
+  /** resumo geral. itens = [{cnpj, chave, ...item}] ; devolve {empresas:[], tratamentos:[], total, ncm:[]} */
+  function cbsResumo(itens, par) {
+    const calc = itens.map((it) => ({ it, c: cbsItem(it, { cnpj: it.cnpj, par }) }));
+    const emps = (par.empresas || []).map((e) => {
+      const l = calc.filter((x) => x.it.cnpj === e.cnpj);
+      return { cnpj: e.cnpj, nome: e.nome, regime: e.regime, notas: new Set(l.map((x) => x.it.chave)).size, itens: l.length, liquido: round2(l.reduce((s, x) => s + x.c.liq, 0)), destacado: round2(l.reduce((s, x) => s + cbsNum(x.it.cbs), 0)), credito: round2(l.reduce((s, x) => s + x.c.credito, 0)), revisao: round2(l.reduce((s, x) => s + x.c.revisao, 0)) };
+    });
+    const nomesTrat = [...new Set((par.classes || []).map((c) => c.trat).concat(['Classe não cadastrada']))];
+    const trat = nomesTrat.map((t) => {
+      const l = calc.filter((x) => x.c.trat === t);
+      return { trat: t, itens: l.length, liquido: round2(l.reduce((s, x) => s + x.c.liq, 0)), porEmpresa: (par.empresas || []).map((e) => round2(l.filter((x) => x.it.cnpj === e.cnpj).reduce((s, x) => s + x.c.credito, 0))), credito: round2(l.reduce((s, x) => s + x.c.credito, 0)), revisao: round2(l.reduce((s, x) => s + x.c.revisao, 0)) };
+    });
+    const mn = new Map();
+    calc.forEach((x) => { const k = x.it.ncm; if (!mn.has(k)) mn.set(k, { ncm: k, desc: x.it.p, grupo: x.c.grupo, itens: 0, liquido: 0, porEmpresa: (par.empresas || []).map(() => 0), credito: 0, revisao: 0 }); const r = mn.get(k); r.itens++; r.liquido += x.c.liq; r.credito += x.c.credito; r.revisao += x.c.revisao; const i = (par.empresas || []).findIndex((e) => e.cnpj === x.it.cnpj); if (i >= 0) r.porEmpresa[i] += x.c.credito; });
+    const ncm = [...mn.values()].sort((a, b) => (a.ncm < b.ncm ? -1 : 1)).map((r) => ({ ...r, liquido: round2(r.liquido), credito: round2(r.credito), revisao: round2(r.revisao), porEmpresa: r.porEmpresa.map(round2) }));
+    const tot = { notas: new Set(calc.map((x) => x.it.chave)).size, itens: calc.length, liquido: round2(emps.reduce((s, e) => s + e.liquido, 0)), destacado: round2(emps.reduce((s, e) => s + e.destacado, 0)), credito: round2(emps.reduce((s, e) => s + e.credito, 0)), revisao: round2(emps.reduce((s, e) => s + e.revisao, 0)) };
+    return { calc, empresas: emps, tratamentos: trat, ncm, total: tot };
+  }
+
   root.Fin = {
     SEMANA, round2, addDias, diaSemana, hojeISO, fmtData, fmtDiaMes, diasEntre, brl, norm, parseNum, parseData,
     parseRelatorio, resumePagar, resumeReceber, cpPorDia, totalSaldos, dataSaldo, fluxo, topFornecedores, topClientes,
-    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre, chaveTitulo, mesclaPagar, parseTexto, FORN_PADRAO, normForn, casaForn, custoFornMes, porRefeicao, consumoLinha, combustivel, mediaRsKm, manutencao, addMeses, diaUtilApos, emprestimo, jurosEmpMes, TARIFAS, classificaTarifa, tarifasAno, lanchoneteAno,
+    alertas, periodos, abertosRec, agoraLocal, fmtQuando, ultimaAtualizacao, aliqIR, simulaAplic, resumoAplic, parseExtrato, parseAplicPdf, IMPOSTOS, ENCARGOS, classificaImposto, impostosAno, faturamentoAno, dreMes, somaDre, chaveTitulo, mesclaPagar, parseTexto, FORN_PADRAO, normForn, casaForn, custoFornMes, porRefeicao, consumoLinha, combustivel, mediaRsKm, manutencao, addMeses, diaUtilApos, emprestimo, jurosEmpMes, TARIFAS, classificaTarifa, tarifasAno, lanchoneteAno, CBS_PADRAO, parseNFe, lerZip, cbsItem, cbsResumo, cbsAliqEf,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = root.Fin;
 })(typeof window !== 'undefined' ? window : globalThis);

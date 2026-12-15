@@ -1,7 +1,7 @@
 /* SISTEMA FINANCEIRO - telas. As regras de cálculo ficam em logic.js. */
 (function () {
   'use strict';
-  const VERSAO = 'v1.1.0';
+  const VERSAO = 'v1.2.0';
   const F = window.Fin;
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -182,7 +182,7 @@
 
   // ---------------------------------------------------------------- estrutura
   const PAGINAS = [['inicio', 'Início'], ['contas', 'Contas a pagar'], ['receber', 'Contas a receber'],
-    ['saldos', 'Saldos e fluxo de caixa'], ['aplic', 'Aplicações'], ['fat', 'Faturamento e impostos'], ['dre', 'DRE'], ['custos', 'Custos mensais'], ['emp', 'Empréstimos'], ['tar', 'Tarifas bancárias'], ['diretor', 'Painel do diretor'], ['cadastros', 'Cadastros']];
+    ['saldos', 'Saldos e fluxo de caixa'], ['aplic', 'Aplicações'], ['fat', 'Faturamento e impostos'], ['dre', 'DRE'], ['custos', 'Custos mensais'], ['emp', 'Empréstimos'], ['tar', 'Tarifas bancárias'], ['cbs', 'Crédito de CBS'], ['diretor', 'Painel do diretor'], ['cadastros', 'Cadastros']];
 
   function desenha() {
     const admin = user.perfil === 'admin';
@@ -198,7 +198,7 @@
   }
 
   function pg() {
-    const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, fat: pFat, dre: pDre, custos: pCustos, emp: pEmprestimos, tar: pTarifas, diretor: pDiretor, cadastros: pCadastros }[pagina];
+    const fn = { inicio: pInicio, contas: pContas, receber: pReceber, saldos: pSaldos, aplic: pAplic, fat: pFat, dre: pDre, custos: pCustos, emp: pEmprestimos, tar: pTarifas, cbs: pCbs, diretor: pDiretor, cadastros: pCadastros }[pagina];
     $('#pg').innerHTML = fn() + apagarBloco(pagina);
     if (pagina === 'contas') recalcContas();
   }
@@ -964,6 +964,152 @@
     location.href = `mailto:${encodeURIComponent(dest)}?subject=${encodeURIComponent('Painel financeiro ' + F.fmtData(F.hojeISO()))}&body=${encodeURIComponent(resumoTexto())}`;
   }
 
+  // ---------------------------------------------------------------- Crédito de CBS (NF-e de entrada)
+  let cbsDocs = null, cbsErro = '', cbsMes = '', cbsPend = null, cbsPar = null, cbsAj = {}, cbsFil = { emp: '', regra: '', q: '' }, cbsLim = 150;
+  const cbsParam = () => cbsPar || (cbsPar = JSON.parse(JSON.stringify(S.config.cbs || F.CBS_PADRAO)));
+  const cbsChave = (it) => it.chave + '|' + it.n;
+  async function inflateRaw(b) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('Este navegador é antigo para abrir ZIP. Atualize o navegador ou envie os XMLs soltos.');
+    const ds = new DecompressionStream('deflate-raw'), w = ds.writable.getWriter(); w.write(b); w.close();
+    return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+  }
+  async function cbsCarrega() {
+    try { cbsDocs = await lista('cbs'); cbsErro = ''; } catch (e) { cbsDocs = []; cbsErro = /permission|insufficient/i.test(String(e.message || e)) ? 'O Firebase ainda não liberou a coleção "cbs". Cole o arquivo firestore.rules (que vai no zip) em Firebase > Firestore > Regras e clique em Publicar.' : 'Erro ao ler os dados: ' + (e.message || e); }
+    if (!cbsMes) { const ms = [...new Set(cbsDocs.map((d) => d.mes))].sort(); cbsMes = ms[ms.length - 1] || ''; }
+  }
+  const cbsItensMes = (mes) => (cbsDocs || []).filter((d) => d.mes === mes).flatMap((d) => d.itens.map((it) => ({ ...it, cnpj: d.cnpj, aj: cbsAj[cbsChave(it)] !== undefined ? cbsAj[cbsChave(it)] : it.aj })));
+  const mesRot = (m) => (m ? m.slice(5) + '/' + m.slice(0, 4) : '');
+  async function lerNFes(files) {
+    const r = { notas: 0, dup: 0, ign: 0, erro: 0, itens: [], vistos: new Set() };
+    const trata = (txt) => {
+      let n; try { n = F.parseNFe(txt); } catch (e) { r.erro++; return; }
+      if (!n) { r.ign++; return; }
+      if (n.status && n.status !== '100') { r.ign++; return; }
+      if (r.vistos.has(n.chave)) { r.dup++; return; }
+      r.vistos.add(n.chave); r.notas++;
+      n.itens.forEach((i) => r.itens.push({ ...i, chave: n.chave, cnpj: n.dest, crt: n.crt, nf: n.nf, data: n.data, en: n.en, ec: n.ec, aj: '' }));
+    };
+    for (const f of files) {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      if (/\.zip$/i.test(f.name)) { for (const x of await F.lerZip(buf, inflateRaw)) if (/\.xml$/i.test(x.nome)) trata(new TextDecoder('utf-8').decode(x.dados)); }
+      else if (/\.xml$/i.test(f.name)) trata(new TextDecoder('utf-8').decode(buf));
+    }
+    return r;
+  }
+  async function cbsLer(files) {
+    try {
+      if (cbsDocs === null) await cbsCarrega();
+      const r = await lerNFes(files), par = cbsParam(), g = {};
+      r.itens.forEach((i) => { const k = i.data.slice(0, 7) + '|' + i.cnpj; (g[k] = g[k] || { mes: i.data.slice(0, 7), cnpj: i.cnpj, notas: new Set(), itens: 0 }); g[k].notas.add(i.chave); g[k].itens++; });
+      cbsPend = { ...r, vistos: null, grupos: Object.values(g).map((x) => ({ mes: x.mes, cnpj: x.cnpj, notas: x.notas.size, itens: x.itens, nome: ((par.empresas || []).find((e) => e.cnpj === x.cnpj) || {}).nome || 'CNPJ não cadastrado' })) };
+    } catch (e) { cbsPend = { erro: e.message || String(e) }; }
+    pg();
+  }
+  async function cbsGravar() {
+    const p = cbsPend; if (!p || p.erro || !p.itens.length) return;
+    const g = {};
+    p.itens.forEach((i) => { const k = i.data.slice(0, 7) + '|' + i.cnpj; (g[k] = g[k] || []).push(i); });
+    const ops = [];
+    Object.entries(g).forEach(([k, novos]) => {
+      const [mes, cnpj] = k.split('|'), velhos = (cbsDocs || []).filter((d) => d.mes === mes && d.cnpj === cnpj), mapa = new Map();
+      velhos.forEach((d) => d.itens.forEach((it) => mapa.set(cbsChave(it), it)));
+      novos.forEach((it) => { const ant = mapa.get(cbsChave(it)); const { cnpj: _c, ...x } = it; mapa.set(cbsChave(it), { ...x, aj: ant ? ant.aj || '' : '' }); });
+      velhos.forEach((d) => ops.push({ tipo: 'del', ref: db.collection('cbs').doc(d.id) }));
+      const todos = [...mapa.values()];
+      for (let i = 0, parte = 1; i < todos.length; i += 600, parte++) ops.push({ tipo: 'set', ref: db.collection('cbs').doc(`${mes}_${cnpj}_${parte}`), data: { mes, cnpj, itens: todos.slice(i, i + 600) } });
+    });
+    await lotes(ops);
+    const ms = Object.keys(g).map((k) => k.split('|')[0]).sort(); cbsMes = ms[ms.length - 1];
+    cbsPend = null; await cbsCarrega(); pg(); toast('Notas gravadas.');
+  }
+  async function cbsSalvaAj() {
+    const ops = [];
+    (cbsDocs || []).forEach((d) => {
+      let mudou = false;
+      d.itens.forEach((it) => { const k = cbsChave(it); if (cbsAj[k] !== undefined && cbsAj[k] !== (it.aj || '')) { it.aj = cbsAj[k]; mudou = true; } });
+      if (mudou) { const { id, ...resto } = d; ops.push({ tipo: 'set', ref: db.collection('cbs').doc(id), data: resto }); }
+    });
+    await lotes(ops); cbsAj = {}; pg(); toast(ops.length ? 'Ajustes salvos.' : 'Nada para salvar.');
+  }
+  async function cbsSalvaPar() { await db.collection('config').doc('cbs').set({ valor: cbsParam() }); await carrega(); cbsPar = null; pg(); toast('Parâmetros salvos.'); }
+  async function cbsApagaMes() {
+    if (!cbsMes || !confirm(`Apagar todas as notas de ${mesRot(cbsMes)}?`)) return;
+    await lotes((cbsDocs || []).filter((d) => d.mes === cbsMes).map((d) => ({ tipo: 'del', ref: db.collection('cbs').doc(d.id) })));
+    cbsMes = ''; await cbsCarrega(); pg(); toast('Mês apagado.');
+  }
+  function cbsTabelas(res, par) {
+    const emps = par.empresas || [], cab = emps.map((e) => `<th>${esc(e.nome.replace(/^3 AB Alimentação e Nutrição Ltda - /, '3AB '))}</th>`).join('');
+    return `<section class="card"><h2>Crédito por empresa (${mesRot(cbsMes)})</h2><div class="rolagem"><table><thead><tr><th class="txt">Empresa</th><th class="txt">Regime</th><th>Notas</th><th>Itens</th><th>Valor líquido</th><th>CBS destacado (teste 2026)</th><th>Crédito estimado</th><th>Em revisão</th></tr></thead><tbody>
+      ${res.empresas.map((e) => `<tr><td class="txt larga">${esc(e.nome)}</td><td class="txt nw">${esc(e.regime)}</td><td>${e.notas}</td><td>${e.itens}</td><td>${F.brl(e.liquido)}</td><td>${F.brl(e.destacado)}</td><td><b>${F.brl(e.credito)}</b></td><td>${F.brl(e.revisao)}</td></tr>`).join('')}
+      <tr class="total"><td class="txt" colspan="2">Total</td><td>${res.total.notas}</td><td>${res.total.itens}</td><td>${F.brl(res.total.liquido)}</td><td>${F.brl(res.total.destacado)}</td><td>${F.brl(res.total.credito)}</td><td>${F.brl(res.total.revisao)}</td></tr></tbody></table></div></section>
+      <section class="card"><h2>Crédito por tratamento tributário</h2><div class="rolagem"><table><thead><tr><th class="txt">Tratamento</th><th>Itens</th><th>Valor líquido</th>${cab}<th>Crédito total</th><th>Em revisão</th></tr></thead><tbody>
+      ${res.tratamentos.map((t) => `<tr><td class="txt larga">${esc(t.trat)}</td><td>${t.itens}</td><td>${F.brl(t.liquido)}</td>${t.porEmpresa.map((v) => `<td>${F.brl(v)}</td>`).join('')}<td><b>${F.brl(t.credito)}</b></td><td>${F.brl(t.revisao)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="nota">Se "Classe não cadastrada" tiver itens, há um cClassTrib novo: cadastre em Parâmetros.</p></section>`;
+  }
+  function cbsParamHtml() {
+    const p = cbsParam(), inp = (path, v, extra) => `<input data-cb="${path}" ${extra || ''} value="${esc(v == null ? '' : v)}">`;
+    return `<details class="card"><summary><b>Parâmetros do cálculo</b> (alíquota, empresas, tratamentos)</summary>
+      <div class="form"><label>Alíquota de referência da CBS (%)${inp('aliq', cuNum(p.aliq), 'data-k="n" inputmode="decimal"')}</label><label>Redutor de 2027 (p.p.)${inp('redutor', cuNum(p.redutor), 'data-k="n" inputmode="decimal"')}</label>
+      <label>Base de cálculo<select data-cb="base" data-k="n"><option value="1" ${Number(p.base) === 1 ? 'selected' : ''}>Base informada na NF (vBC)</option><option value="2" ${Number(p.base) === 2 ? 'selected' : ''}>Valor líquido do item</option></select></label></div>
+      <p class="nota">Alíquota efetiva usada: <b>${String(F.round2(F.cbsAliqEf(p) * 100)).replace('.', ',')}%</b></p>
+      <h2>Empresas (CNPJ de destino)</h2><div class="rolagem"><table><thead><tr><th class="txt">CNPJ (só números)</th><th class="txt">Empresa</th><th class="txt">Regime</th><th class="txt">Toma crédito?</th></tr></thead><tbody>
+      ${(p.empresas || []).map((e, i) => `<tr><td>${inp(`empresas.${i}.cnpj`, e.cnpj)}</td><td>${inp(`empresas.${i}.nome`, e.nome)}</td><td>${inp(`empresas.${i}.regime`, e.regime)}</td><td><select data-cb="empresas.${i}.toma">${['Sim', 'Não'].map((o) => `<option ${e.toma === o ? 'selected' : ''}>${o}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
+      <div class="acoes"><button class="btn" data-act="cbs-add-emp">+ Empresa</button></div>
+      <h2>Tratamento por cClassTrib</h2><div class="rolagem"><table><thead><tr><th class="txt">cClassTrib</th><th class="txt">CST</th><th class="txt">Tratamento</th><th>Redução (%)</th><th class="txt">Regra de crédito</th></tr></thead><tbody>
+      ${(p.classes || []).map((c, i) => `<tr><td>${inp(`classes.${i}.c`, c.c)}</td><td>${inp(`classes.${i}.cst`, c.cst)}</td><td>${inp(`classes.${i}.trat`, c.trat)}</td><td>${inp(`classes.${i}.red`, cuNum(Math.round(cbsNumPct(c.red) * 100) / 100), 'data-k="p" inputmode="decimal"')}</td><td><select data-cb="classes.${i}.regra">${['Sim', 'Não', 'Revisar'].map((o) => `<option ${c.regra === o ? 'selected' : ''}>${o}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table></div>
+      <div class="acoes"><button class="btn" data-act="cbs-add-classe">+ Tratamento</button><button class="btn pri" data-act="cbs-salvar-par">Salvar parâmetros</button><button class="btn" data-act="cbs-padrao">Voltar ao padrão</button></div></details>`;
+  }
+  const cbsNumPct = (x) => (Number(x) || 0) * 100;
+  function cbsItensHtml(res, par) {
+    const f = cbsFil, q = F.norm(f.q);
+    let l = res.calc.filter((x) => (!f.emp || x.it.cnpj === f.emp) && (!f.regra || x.c.fim === f.regra) && (!q || F.norm(x.it.p + ' ' + x.it.en + ' ' + x.it.ncm).includes(q)));
+    const total = l.length; l = l.slice(0, cbsLim);
+    const emps = par.empresas || [];
+    return `<section class="card"><h2>Itens das notas</h2><div class="form">
+      <label>Empresa<select id="cbs-femp"><option value="">Todas</option>${emps.map((e) => `<option value="${e.cnpj}" ${f.emp === e.cnpj ? 'selected' : ''}>${esc(e.nome)}</option>`).join('')}</select></label>
+      <label>Regra final<select id="cbs-freg"><option value="">Todas</option>${['Sim', 'Não', 'Revisar'].map((o) => `<option ${f.regra === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>
+      <label>Buscar (produto, fornecedor, NCM)<input id="cbs-fq" value="${esc(f.q)}" placeholder="Digite e tecle Enter"></label></div>
+      <p class="nota">${total} itens encontrados${total > cbsLim ? `, mostrando os ${cbsLim} primeiros` : ''}. A coluna "Ajuste" sobrepõe a regra (e é mantida se você importar de novo).</p>
+      <div class="rolagem"><table><thead><tr><th class="txt">Empresa</th><th class="txt">Data</th><th>NF</th><th class="txt">Fornecedor</th><th class="txt">Produto</th><th class="txt">NCM</th><th>Valor líquido</th><th class="txt">Tratamento</th><th>Base</th><th>CBS 2027</th><th class="txt">Regra</th><th class="txt">Ajuste</th><th>Crédito</th><th>Revisão</th><th class="txt">Alertas</th></tr></thead><tbody>
+      ${l.map((x) => { const k = cbsChave(x.it); return `<tr><td class="txt nw">${esc(x.c.empresa.replace(/^3 AB Alimentação e Nutrição Ltda - /, '3AB '))}</td><td class="txt nw">${F.fmtData(x.it.data)}</td><td>${x.it.nf}</td><td class="txt larga">${esc(x.it.en)}</td><td class="txt larga">${esc(x.it.p)}</td><td class="txt nw">${esc(x.it.ncm)}</td><td>${F.brl(x.c.liq)}</td><td class="txt">${esc(x.c.trat)}</td><td>${F.brl(x.c.base)}</td><td>${F.brl(x.c.cbs)}</td><td class="txt">${x.c.regra}</td><td class="txt"><select data-cbaj="${esc(k)}">${['', 'Sim', 'Não', 'Revisar'].map((o) => `<option ${(x.it.aj || '') === o ? 'selected' : ''}>${o}</option>`).join('')}</select></td><td>${F.brl(x.c.credito)}</td><td>${F.brl(x.c.revisao)}</td><td class="txt larga">${esc(x.c.alertas)}</td></tr>`; }).join('')}</tbody></table></div>
+      <div class="acoes">${total > cbsLim ? '<button class="btn" data-act="cbs-mais">Mostrar mais 150</button>' : ''}<button class="btn pri" data-act="cbs-salvar-aj">Salvar ajustes</button></div></section>`;
+  }
+  function pCbs() {
+    if (cbsDocs === null) { cbsCarrega().then(pg); return titulo('Crédito de CBS') + '<p class="nota">Carregando...</p>'; }
+    const par = cbsParam(), meses = [...new Set(cbsDocs.map((d) => d.mes))].sort();
+    const itens = cbsMes ? cbsItensMes(cbsMes) : [], res = F.cbsResumo(itens, par);
+    const novaClasse = res.tratamentos.find((t) => t.trat === 'Classe não cadastrada');
+    const semEmp = itens.some((i) => !(par.empresas || []).some((e) => e.cnpj === i.cnpj));
+    const pend = cbsPend ? (cbsPend.erro ? `<div class="alerta erro"><b>ERRO</b><span>${esc(cbsPend.erro)}</span></div>` : `<div class="alerta ok"><b>LIDO</b><span>${cbsPend.notas} notas, ${cbsPend.itens.length} itens. ${cbsPend.dup ? cbsPend.dup + ' repetidas ignoradas. ' : ''}${cbsPend.ign ? cbsPend.ign + ' ignoradas (não autorizadas ou sem NF-e). ' : ''}</span></div>
+      ${cbsPend.grupos.map((g) => `<div class="alerta info"><b>INFO</b><span>${mesRot(g.mes)} · ${esc(g.nome)}: ${g.notas} notas, ${g.itens} itens.</span></div>`).join('')}
+      ${cbsPend.itens.length ? '<div class="acoes"><button class="btn pri" data-act="cbs-gravar">Gravar no sistema</button></div>' : ''}`) : '';
+    return titulo('Crédito de CBS', 'Estimativa de crédito de CBS (2027) sobre as notas de entrada') + `
+      ${cbsErro ? `<div class="alerta erro"><b>ERRO</b><span>${esc(cbsErro)}</span></div>` : ''}
+      ${novaClasse && novaClasse.itens ? `<div class="alerta aviso"><b>AVISO</b><span>${novaClasse.itens} itens com cClassTrib novo. Cadastre em Parâmetros.</span></div>` : ''}
+      ${semEmp ? '<div class="alerta aviso"><b>AVISO</b><span>Há notas para um CNPJ que não está cadastrado em Parâmetros.</span></div>' : ''}
+      <section class="card"><h2>1. Importar notas de entrada (XML ou ZIP)</h2>
+        <label class="soltar" style="cursor:pointer"><b>Escolha os ZIPs ou XMLs das NF-e</b><span class="nota">Pode marcar vários de uma vez (um ZIP por CNPJ). Notas repetidas e não autorizadas são ignoradas. Importar de novo só acrescenta o que falta e mantém seus ajustes.</span>
+          <span class="btn pri" style="display:inline-flex;align-items:center;margin-top:8px">Escolher arquivos</span><input type="file" id="arq-cbs" accept=".zip,.xml" multiple></label>${pend}</section>
+      ${meses.length ? `<section class="card"><div class="form"><label>Mês das notas<select id="cbs-mes">${meses.map((m) => `<option value="${m}" ${m === cbsMes ? 'selected' : ''}>${mesRot(m)}</option>`).join('')}</select></label></div>
+        <div class="kpis">${kpi('Crédito de CBS estimado', F.brl(res.total.credito), `${res.total.notas} notas · ${res.total.itens} itens`)}${kpi('Em revisão (potencial máximo)', F.brl(res.total.revisao), 'depende do contador')}${kpi('Compras (valor líquido)', F.brl(res.total.liquido))}${kpi('CBS destacado nas NFs (teste 2026)', F.brl(res.total.destacado))}</div>
+        <div class="acoes"><button class="btn" data-act="cbs-excel">Baixar Excel</button><button class="btn" data-act="cbs-apaga-mes">Apagar este mês</button></div></section>
+        ${cbsTabelas(res, par)}` : '<section class="card"><p class="nota">Nenhuma nota importada ainda.</p></section>'}
+      ${cbsParamHtml()}
+      ${meses.length ? `<details class="card"><summary><b>Por NCM</b> (${res.ncm.length} NCMs)</summary><div class="rolagem"><table><thead><tr><th class="txt">NCM</th><th class="txt">Produto (exemplo)</th><th class="txt">Grupo</th><th>Itens</th><th>Valor líquido</th><th>Crédito</th><th>Em revisão</th></tr></thead><tbody>
+        ${res.ncm.map((n) => `<tr><td class="txt nw">${esc(n.ncm)}</td><td class="txt larga">${esc(n.desc)}</td><td class="txt">${esc(n.grupo)}</td><td>${n.itens}</td><td>${F.brl(n.liquido)}</td><td>${F.brl(n.credito)}</td><td>${F.brl(n.revisao)}</td></tr>`).join('')}</tbody></table></div></details>${cbsItensHtml(res, par)}` : ''}
+      <p class="nota">Crédito = base × alíquota efetiva × (1 − redução), só quando a regra final é "Sim". Fornecedor do Simples fica em "Revisar". Estimativa: confirme as regras com o contador.</p>`;
+  }
+  async function cbsExcel() {
+    const par = cbsParam(), res = F.cbsResumo(cbsItensMes(cbsMes), par);
+    await exportaAbas(`credito_cbs_${cbsMes}.xlsx`, [
+      ['Resumo', ['Empresa', 'CNPJ', 'Regime', 'Notas', 'Itens', 'Valor líquido', 'CBS destacado', 'Crédito estimado', 'Em revisão'], res.empresas.map((e) => [e.nome, e.cnpj, e.regime, e.notas, e.itens, e.liquido, e.destacado, e.credito, e.revisao]).concat([['Total', '', '', res.total.notas, res.total.itens, res.total.liquido, res.total.destacado, res.total.credito, res.total.revisao]])],
+      ['Por tratamento', ['Tratamento', 'Itens', 'Valor líquido', ...par.empresas.map((e) => e.nome), 'Crédito total', 'Em revisão'], res.tratamentos.map((t) => [t.trat, t.itens, t.liquido, ...t.porEmpresa, t.credito, t.revisao])],
+      ['Por NCM', ['NCM', 'Produto', 'Grupo', 'Itens', 'Valor líquido', 'Crédito', 'Em revisão'], res.ncm.map((n) => [n.ncm, n.desc, n.grupo, n.itens, n.liquido, n.credito, n.revisao])],
+      ['Itens', ['Empresa', 'Data', 'NF', 'Fornecedor', 'CNPJ fornecedor', 'Regime fornecedor', 'Produto', 'NCM', 'CFOP', 'Valor líquido', 'Tratamento', 'Base', 'CBS 2027', 'Regra', 'Ajuste', 'Final', 'Crédito', 'Em revisão', 'Alertas'],
+        res.calc.map((x) => [x.c.empresa, x.it.data, x.it.nf, x.it.en, x.it.ec, x.it.crt === '1' || x.it.crt === '2' ? 'Simples Nacional' : x.it.crt === '3' ? 'Regime normal' : 'Não informado', x.it.p, x.it.ncm, x.it.cf, x.c.liq, x.c.trat, x.c.base, F.round2(x.c.cbs), x.c.regra, x.it.aj || '', x.c.fim, F.round2(x.c.credito), F.round2(x.c.revisao), x.c.alertas])],
+    ]);
+  }
+
   // ---------------------------------------------------------------- Apagar lançamentos (por aba e geral)
   const delTodos = async (col, filtroFn) => { const l = (await lista(col)).filter(filtroFn || (() => true)); await lotes(l.map((x) => ({ tipo: 'del', ref: db.collection(col).doc(x.id) }))); };
   const delCfg = (n) => db.collection('config').doc(n).delete();
@@ -976,6 +1122,7 @@
     dre: { rot: 'valores da DRE', desc: 'Apaga os valores digitados da DRE (custos, folha, despesas etc.).', fn: async () => { await delCfg('dre'); } },
     custos: { rot: 'custos mensais', desc: 'Apaga refeições, coifa, luz, água, combustível, manutenção e a lista de fornecedores (volta ao padrão).', fn: async () => { await delCfg('custos'); } },
     emp: { rot: 'empréstimos', desc: 'Apaga todos os empréstimos cadastrados.', fn: async () => { await delCfg('emprestimos'); } },
+    cbs: { rot: 'notas do crédito de CBS', desc: 'Apaga todas as notas importadas (todos os meses), os ajustes e os parâmetros do crédito de CBS.', fn: async () => { await delTodos('cbs'); await delCfg('cbs'); cbsDocs = null; cbsMes = ''; cbsPar = null; cbsAj = {}; cbsPend = null; } },
     tar: { rot: 'tarifas bancárias', desc: 'Apaga todas as tarifas lançadas.', fn: async () => { await delCfg('tarifas'); } },
   };
   function apagarBloco(p) {
@@ -1386,6 +1533,11 @@
       'desfazer-baixa': async () => { await db.collection('titulos').doc(el.dataset.id).update({ baixa: null }); await carrega(); pg(); toast('Baixa desfeita.'); },
       'add-manual': incluirManual,
       'salvar-dre': salvarDre,
+      'cbs-gravar': cbsGravar, 'cbs-salvar-aj': cbsSalvaAj, 'cbs-salvar-par': cbsSalvaPar, 'cbs-apaga-mes': cbsApagaMes, 'cbs-excel': cbsExcel,
+      'cbs-mais': () => { cbsLim += 150; pg(); },
+      'cbs-padrao': () => { if (confirm('Voltar os parâmetros ao padrão da planilha?')) { cbsPar = JSON.parse(JSON.stringify(F.CBS_PADRAO)); pg(); } },
+      'cbs-add-emp': () => { cbsParam().empresas.push({ cnpj: '', nome: 'Nova empresa', estab: '', regime: '', toma: 'Sim' }); pg(); },
+      'cbs-add-classe': () => { cbsParam().classes.push({ c: '', cst: '', trat: 'Novo tratamento', red: 0, regra: 'Revisar' }); pg(); },
       'salvar-emp': salvarEmp, 'salvar-tar': salvarTar, 'hist-seed': histSeed, 'excel-fat': excelFat, 'excel-dre': excelDre, 'email-painel': emailResumo, 'copia-resumo': copiaResumo,
       'emp-add': () => { empCfg().push({ nome: '', empresa: 'DBSB', valor: 0, taxa: 0, parcelas: 1, data: F.hojeISO(), iof: 0, tac: 0, seguro: 0 }); pg(); },
       'emp-planilha': () => { empCfg().push({ ...EMP_PLANILHA }); pg(); },
@@ -1441,6 +1593,13 @@
       const v = F.parseNum(t.value);
       a[t.dataset.c] = Number.isFinite(v) && v > 0 ? v : 0;
       recalcContas();
+    } else if (t.dataset.cb) {
+      const ks = t.dataset.cb.split('.'); let o = cbsParam(); ks.slice(0, -1).forEach((k) => { o = o[k]; });
+      const k = ks[ks.length - 1]; let v = t.value;
+      if (t.dataset.k === 'n') { v = F.parseNum(v); v = Number.isFinite(v) && v != null ? v : 0; } else if (t.dataset.k === 'p') { v = (F.parseNum(v) || 0) / 100; }
+      o[k] = v;
+    } else if (t.dataset.cbaj) {
+      cbsAj[t.dataset.cbaj] = t.value;
     } else if (t.dataset.tc) {
       const [c, tf, m] = t.dataset.tc.split('|'); const v = F.parseNum(t.value); tarSet(c, tf, m, Number.isFinite(v) && v != null ? v : 0); tarCalc();
     } else if (t.dataset.em) {
@@ -1491,6 +1650,11 @@
       filtroRec = { ini: $('#fr-ini').value || filtroRec.ini, fim: $('#fr-fim').value || filtroRec.fim };
       pg();
     } else if (t.id === 'f-dia') { diaSel = t.value; pg(); }
+    else if (t.id === 'cbs-mes') { cbsMes = t.value; cbsLim = 150; pg(); }
+    else if (t.id === 'cbs-femp') { cbsFil.emp = t.value; cbsLim = 150; pg(); }
+    else if (t.id === 'cbs-freg') { cbsFil.regra = t.value; cbsLim = 150; pg(); }
+    else if (t.id === 'cbs-fq') { cbsFil.q = t.value; cbsLim = 150; pg(); }
+    else if (t.id === 'arq-cbs') { await cbsLer([...t.files]); t.value = ''; }
     else if (t.id === 'tar-ano') { tarAno = Number(t.value); pg(); }
     else if (t.dataset.em && t.tagName === 'SELECT') { empCfg()[Number(t.dataset.em.split('|')[0])].empresa = t.value; }
     else if (t.id === 'dre-auto-custos' || t.id === 'dre-auto-fin') { await salvaLista('dreauto', { custos: $('#dre-auto-custos').value, financ: $('#dre-auto-fin').checked }); }
